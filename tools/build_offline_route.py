@@ -78,7 +78,7 @@ out geom;
         req = urllib.request.Request(
             server,
             data=body,
-            headers={"User-Agent": "IceNav-v3-uae-route/0.3.2"},
+            headers={"User-Agent": "IceNav-v3-s3-offline-route/0.3.2"},
         )
         try:
             with urllib.request.urlopen(req, timeout=40) as resp:
@@ -186,7 +186,7 @@ def main() -> None:
     print("Downloading Al Ain streets...")
     ways = fetch_ways()
     print(f"ways: {len(ways)}")
-    out_root = Path(__file__).resolve().parent / "uae_route"
+    out_root = Path(__file__).resolve().parent / "offline_route"
     for name, allowed in PROFILES.items():
         blob = build(ways, allowed, SPEED_KMH[name])
         dest = out_root / name / "ROUTE.bin"

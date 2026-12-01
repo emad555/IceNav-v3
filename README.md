@@ -1,3 +1,7 @@
+# IceNav S3 Offline
+
+An experimental ESP32-S3 offline navigation adaptation of IceNav. The included driving, cycling, and walking route graphs currently cover central Al Ain, UAE. Map tile PNGs are loaded from the SD card and are excluded from Git. See [board wiring](WIRING_ICENAV.md) and [route builder](tools/build_offline_route.py) for this prototype.
+
 ![Static Badge](https://img.shields.io/badge/PlatformIO-PlatformIO?logo=platformio&labelColor=auto&color=white)
 [![master](https://img.shields.io/github/actions/workflow/status/jgauchia/IceNav-v3/platformio.yml?label=master)](https://github.com/jgauchia/IceNav-v3/actions/workflows/platformio.yml) [![devel](https://img.shields.io/github/actions/workflow/status/jgauchia/IceNav-v3/devel.yml?label=devel)](https://github.com/jgauchia/IceNav-v3/actions/workflows/devel.yml) ![ViewCount](https://views.whatilearened.today/views/github/jgauchia/IceNav-v3.svg)
 
