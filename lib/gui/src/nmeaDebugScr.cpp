@@ -56,13 +56,14 @@ static void nmeaDebugObserverCb(lv_observer_t *observer, lv_subject_t *subject)
     if (activeTile != DEBUG_NMEA)
         return;
 
-    uint32_t ok, err, cycles;
+    uint32_t ok, err, cycles, bytes;
     uint8_t  lastMsg;
 
     portENTER_CRITICAL(&nmeaDebugMux);
     ok      = nmeaDebugOk;
     err     = nmeaDebugErr;
     cycles  = nmeaDebugCycles;
+    bytes   = nmeaByteCount;
     lastMsg = nmeaLastMsg;
     portEXIT_CRITICAL(&nmeaDebugMux);
 
@@ -97,7 +98,7 @@ static void nmeaDebugObserverCb(lv_observer_t *observer, lv_subject_t *subject)
 
     // UART Rx buffer occupancy (Arduino HardwareSerial)
     int avail = gpsPort.available();
-    lv_label_set_text_fmt(dbgBufLabel, "UART buf  : %d bytes", avail);
+    lv_label_set_text_fmt(dbgBufLabel, "UART:%d  Raw:%lu", avail, (unsigned long)bytes);
 
     lv_label_set_text(dbgHintLabel, "Cfg last: $RMC (NMEAGPS_cfg.h)");
 

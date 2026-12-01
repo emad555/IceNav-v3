@@ -142,6 +142,8 @@ public:
     #endif
     void readSensor();
     void readAccel(float &ax, float &ay, float &az);
+    void readAll(float &ax, float &ay, float &az, float &gx, float &gy, float &gz, float &temperature);
+    bool hasMagnetometer() const { return magAvailable; }
     float getMagX_uT();
     float getMagY_uT();
     float getMagZ_uT();
@@ -156,6 +158,7 @@ private:
     float asaY;
     float asaZ;
     float accelScale;
+    bool magAvailable;
     #ifdef TOUCH_CAPACITIVE
         int i2cPort = -1;
     #endif

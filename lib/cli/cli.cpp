@@ -418,6 +418,33 @@ void wcli_outnmea(char *args, Stream *response)
 }
 
 /**
+ * @brief Forces the indoor-test GPS coordinate.
+ *
+ * @details CLI command: fake
+ */
+void wcli_fake(char *args, Stream *response)
+{
+    gps.setFixedFakeGPS(true);
+    Gps::GpsSnapshot snap = gps.getSnapshot();
+    response->println("GPS mode: FAKE");
+    response->printf("lat: %.8f\r\n", snap.latitude);
+    response->printf("lon: %.8f\r\n", snap.longitude);
+}
+
+/**
+ * @brief Returns GPS position updates to the real receiver.
+ *
+ * @details CLI command: real
+ */
+void wcli_real(char *args, Stream *response)
+{
+    navSet.simNavigation = false;
+    cfg.saveBool(PKEYS::KSIM_NAV, false);
+    gps.setFixedFakeGPS(false);
+    response->println("GPS mode: REAL");
+}
+
+/**
  * @brief Cancels NMEA output (Ctrl+C handler).
  *
  */
@@ -494,6 +521,8 @@ void initShell()
     wcli.add("klist", &wcli_klist, "\t\tlist of user preferences. ('all' param show all)");
     wcli.add("kset", &wcli_kset, "\t\tset an user extra preference");
     wcli.add("outnmea", &wcli_outnmea, "\ttoggle GPS NMEA output (or Ctrl+C to stop)");
+    wcli.add("fake", &wcli_fake, "\t\tuse fixed indoor GPS test location");
+    wcli.add("real", &wcli_real, "\t\tuse real GPS receiver location");
     wcli.shell->overrideAbortKey(&wcli_abort_handler);
     wcli.begin("IceNav");
 }

@@ -9,14 +9,11 @@
     "extra_flags": [
       "-DBOARD_HAS_PSRAM",
       "-DARDUINO_USB_MODE=1",
-      "-DARDUINO_USB_CDC_ON_BOOT=1",
+      "-DARDUINO_USB_CDC_ON_BOOT=0",
       "-DPOWER_SAVE",
       "-DBATT_ADC_UNIT=2",
       "-DBATT_ADC_CHANNEL=6",
-      "-DAT6558D_GPS",
-      "-DCOMPASS_AUTO",
-      "-DBME280",
-      "-DMPU6050",
+      "-DIMU_MPU9250",
       "-DIMU_ACCEL_X_SIGN=-1",
       "-DIMU_ACCEL_Y_SIGN=1",
       "-DIMU_ACCEL_Z_SIGN=-1"

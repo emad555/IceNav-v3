@@ -177,6 +177,7 @@ public:
     void createMapScrSprites();
     void generateMap(uint8_t zoom);
     void requestGenerate(uint8_t zoom);
+    void printDiagnostics(Stream& output);
     void composeMap();
     void displayMap();
     void setWaypoint(float wptLat, float wptLon);

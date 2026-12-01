@@ -47,18 +47,18 @@ void touchCalibrate()
     uint16_t calData[8];
     uint8_t calDataOK = 0;
 
-    FILE* f = storage.open(calibrationFile, "r");
+    // Touch calibration runs before initSD() creates the SD mutex. This file is
+    // on LittleFS, so access it directly instead of going through Storage.
+    FILE* f = fopen(calibrationFile, "rb");
 
     if (f != NULL)
     {
         if (repeatCalib)
             remove(calibrationFile);
         else
-            if (storage.read(f, (char *)calData, 16))
-            {
+            if (fread(calData, 1, sizeof(calData), f) == sizeof(calData))
                 calDataOK = 1;
-                storage.close(f);
-            }
+        fclose(f);
     }
     else
         ESP_LOGE(TAG, "Touch calibration doesn't exists");
@@ -81,6 +81,35 @@ void touchCalibrate()
         TFT_eSprite touchSprite = TFT_eSprite(&tft);  
         touchSprite.createSprite(tft.width(), tft.height());  
 
+        // A newly connected display may be tested before its touch wires are
+        // installed. Continue booting after the prompt instead of waiting
+        // forever inside calibrateTouch() with no controller to tap.
+        if (!repeatCalib)
+        {
+            touchSprite.fillSprite(TFT_BLACK);
+            touchSprite.drawCenterString("TAP TO CALIBRATE TOUCH", tft.width() >> 1, tft.height() >> 1, fontSmall);
+            touchSprite.pushSprite(0, 0);
+            uint16_t touchX = 0, touchY = 0;
+            const uint32_t deadline = millis() + 15000;
+            bool touched = false;
+            while ((int32_t)(millis() - deadline) < 0)
+            {
+                if (tft.getTouch(&touchX, &touchY))
+                {
+                    touched = true;
+                    break;
+                }
+                vTaskDelay(pdMS_TO_TICKS(50));
+            }
+            if (!touched)
+            {
+                touchSprite.deleteSprite();
+                return;
+            }
+            while (tft.getTouch(&touchX, &touchY))
+                vTaskDelay(pdMS_TO_TICKS(20));
+        }
+
         touchSprite.drawCenterString("TOUCH THE ARROW MARKER.", tft.width() >> 1, tft.height() >> 1, fontSmall);
         touchSprite.pushSprite(0,0);
 
@@ -91,12 +120,12 @@ void touchCalibrate()
         touchSprite.drawCenterString("TOUCH TO CONTINUE.", tft.width() >> 1, (tft.height() >> 1) + (tft.fontHeight(fontLarge) * 2), fontSmall);
         touchSprite.pushSprite(0,0);
 
-        FILE* f = storage.open(calibrationFile, "w");
+        FILE* f = fopen(calibrationFile, "wb");
         if (f)
         {
             ESP_LOGV(TAG, "Calibration saved");
-            fwrite((const unsigned char *)calData, sizeof(unsigned char), 16 ,f);
-            storage.close(f);
+            fwrite(calData, 1, sizeof(calData), f);
+            fclose(f);
         }
         else
             ESP_LOGE(TAG, "Calibration not saved!");
@@ -114,7 +143,13 @@ void touchCalibrate()
  */
 void initTFT()
 {
+    #ifdef ICENAV_BOARD
+        Serial.println("BOOT: tft.init begin");
+    #endif
     tft.init();
+    #ifdef ICENAV_BOARD
+        Serial.println("BOOT: tft.init done");
+    #endif
 
     #ifdef T4_S3
     //   tft.enableFrameBuffer(false);
@@ -122,6 +157,10 @@ void initTFT()
 
     #ifdef TDECK_ESP32S3
         tft.setRotation(1);
+    #endif
+
+    #ifdef ILI9341_NOTOUCH_SPI
+        tft.setRotation(3);
     #endif
 
     TFT_HEIGHT = tft.height();
@@ -133,6 +172,12 @@ void initTFT()
     // Capacitive touch controllers report already-calibrated coordinates,
     // so the resistive calibration flow only applies to XPT2046.
     #if defined(TOUCH_INPUT) && defined(TOUCH_RESISTIVE)
+        #ifdef ICENAV_BOARD
+            Serial.println("BOOT: touch calibration begin");
+        #endif
         touchCalibrate();
+        #ifdef ICENAV_BOARD
+            Serial.println("BOOT: touch calibration done");
+        #endif
     #endif
 }

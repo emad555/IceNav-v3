@@ -18,6 +18,8 @@
 #include "driver/gpio.h"
 #include "esp_log.h"
 #include "gpsMath.hpp"
+#include "settings.hpp"
+#include "widgets.hpp"
 
 static const char *TAG = "LVGL";
 
@@ -41,6 +43,31 @@ lv_group_t *keyGroup;   /**< LVGL group for GPIO keys. */
 uint32_t DOUBLE_TOUCH_EVENT; /**< Event identifier for double touch gesture. */
 
 Maps mapView;
+
+#ifdef BUTTON_CURSOR
+static void buttonComboZoom(bool zoomIn)
+{
+    if (zoomIn)
+    {
+        if (zoom >= maxZoom)
+            return;
+        zoom++;
+    }
+    else
+    {
+        if (zoom <= minZoom)
+            return;
+        zoom--;
+    }
+
+    mapView.updateMap();
+    lv_subject_set_int(&subject_map_offset_x, mapView.offsetX);
+    lv_subject_set_int(&subject_map_offset_y, mapView.offsetY);
+    if (zoomLabel != nullptr)
+        lv_label_set_text_fmt(zoomLabel, "%2d", zoom);
+    triggerMapRedraw();
+}
+#endif
 
 /**
  * @brief LVGL round callback for T4-S3
@@ -100,6 +127,59 @@ void displayFlushWait(lv_display_t *disp)
  */
 void IRAM_ATTR touchRead(lv_indev_t *indev_driver, lv_indev_data_t *data)
 {
+#ifdef BUTTON_CURSOR
+    {
+    // Direction buttons move a pointer; Select generates press/release events.
+    static bool initialized = false;
+    static lv_obj_t *cursor = nullptr;
+    static int x = 64, y = 80;
+    static uint32_t lastMove = 0;
+    static uint32_t lastZoom = 0;
+    static bool pressed = false, rawPrevious = false;
+    static uint32_t changedAt = 0;
+    const uint32_t now = millis();
+    if (!initialized) {
+        for (int pin : {BUTTON_UP_PIN, BUTTON_DOWN_PIN, BUTTON_LEFT_PIN, BUTTON_RIGHT_PIN, BUTTON_SELECT_PIN}) {
+            pinMode(pin, INPUT_PULLUP);
+        }
+        cursor = lv_obj_create(lv_layer_sys());
+        lv_obj_set_size(cursor, 7, 7);
+        lv_obj_remove_flag(cursor, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_style_bg_opa(cursor, LV_OPA_TRANSP, 0);
+        lv_obj_set_style_border_color(cursor, lv_color_hex(0xffff00), 0);
+        lv_obj_set_style_border_width(cursor, 1, 0);
+        initialized = true;
+    }
+    const bool upPressed = !digitalRead(BUTTON_UP_PIN);
+    const bool downPressed = !digitalRead(BUTTON_DOWN_PIN);
+    const bool leftPressed = !digitalRead(BUTTON_LEFT_PIN);
+    const bool rightPressed = !digitalRead(BUTTON_RIGHT_PIN);
+    const bool zoomInCombo = leftPressed && rightPressed;
+    const bool zoomOutCombo = upPressed && downPressed;
+
+    if ((zoomInCombo || zoomOutCombo) && now - lastZoom >= 350) {
+        buttonComboZoom(zoomInCombo);
+        lastZoom = now;
+    }
+
+    if (!zoomInCombo && !zoomOutCombo && now - lastMove >= 70) {
+        if (upPressed) y -= 3;
+        if (downPressed) y += 3;
+        if (leftPressed) x -= 3;
+        if (rightPressed) x += 3;
+        x = constrain(x, 0, int(TFT_WIDTH) - 1);
+        y = constrain(y, 0, int(TFT_HEIGHT) - 1);
+        lastMove = now;
+    }
+    const bool raw = !digitalRead(BUTTON_SELECT_PIN);
+    if (raw != rawPrevious) { rawPrevious = raw; changedAt = now; }
+    if (now - changedAt >= 25) pressed = raw;
+    lv_obj_set_pos(cursor, x - 3, y - 3);
+    data->point = {x, y};
+    data->state = pressed ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+    return;
+    }
+#endif
     TouchPoint touchRaw[TOUCH_MAX_POINTS];
     static TouchPoint touchPrev[TOUCH_MAX_POINTS];
     static bool prevValid = false;
@@ -134,6 +214,10 @@ void IRAM_ATTR touchRead(lv_indev_t *indev_driver, lv_indev_data_t *data)
 
     if (count == 0)
     {
+        #ifdef ICENAV_BOARD
+            if (lastTouchState == LV_INDEV_STATE_PRESSED)
+                Serial.printf("TOUCH up x=%d y=%d\r\n", (int)lastTouchPoint.x, (int)lastTouchPoint.y);
+        #endif
         data->state = LV_INDEV_STATE_RELEASED;
         lastTouchState = LV_INDEV_STATE_RELEASED;
         startX = -1;
@@ -243,6 +327,10 @@ void IRAM_ATTR touchRead(lv_indev_t *indev_driver, lv_indev_data_t *data)
             zoomLocked = false;
             lastTime = now;
             data->state = LV_INDEV_STATE_PRESSED;
+            #ifdef ICENAV_BOARD
+                if (lastTouchState != LV_INDEV_STATE_PRESSED)
+                    Serial.printf("TOUCH down x=%d y=%d\r\n", (int)data->point.x, (int)data->point.y);
+            #endif
             lastTouchState = LV_INDEV_STATE_PRESSED;
             lastTouchPoint = data->point;
         }
@@ -545,7 +633,7 @@ void initLVGL()
         lv_display_set_render_mode(display_drv, LV_DISPLAY_RENDER_MODE_FULL);
     #endif
 
-    #ifdef TOUCH_INPUT
+    #if defined(TOUCH_INPUT) || defined(BUTTON_CURSOR)
         lv_indev_t *indev_drv = lv_indev_create();
         lv_indev_set_type(indev_drv, LV_INDEV_TYPE_POINTER);
         // lv_indev_set_long_press_time(indev_drv, 1500);
@@ -634,6 +722,7 @@ void loadMainScreen()
         lv_obj_add_flag(navArrow, LV_OBJ_FLAG_HIDDEN);
 
     lv_screen_load(mainScreen);
+    lv_obj_set_tile_id(tilesScreen, 1, 0, LV_ANIM_OFF);
 
     /* Force notification to all observers even if values have not changed.
        lv_subject_set_int suppresses callbacks when the value is identical;

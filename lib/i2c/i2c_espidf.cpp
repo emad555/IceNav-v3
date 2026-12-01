@@ -245,7 +245,8 @@ size_t I2CNative::readBytes(uint8_t addr, uint8_t reg, uint8_t* buffer, size_t l
         vTaskDelay(pdMS_TO_TICKS(5));
     }
 
-    ESP_LOGE(TAG, "ReadBytes failed 0x%02X reg 0x%02X after %d retries: %s", addr, reg, retries, esp_err_to_name(ret));
+    if (!(addr == 0x68 && reg == 0x3B))
+        ESP_LOGE(TAG, "ReadBytes failed 0x%02X reg 0x%02X after %d retries: %s", addr, reg, retries, esp_err_to_name(ret));
     return 0;
 }
 

@@ -22,6 +22,7 @@
 
 extern RTC_DATA_ATTR time_t rtcSavedTime;
 extern RTC_DATA_ATTR bool   rtcTimeValid;
+extern SemaphoreHandle_t gpsMutex;
 
 /**
  * @brief Measure pulse width on a GPIO pin (ESP-IDF native)
@@ -74,6 +75,8 @@ NMEAGPS GPS;              	       /**< NMEAGPS parser instance. */
 Gps gps;                           /**< Global GPS instance */
 
 static const char* TAG = "GPS";
+static constexpr float FIXED_FAKE_GPS_LAT = 24.223389f;
+static constexpr float FIXED_FAKE_GPS_LON = 55.693862f;
 
 /**
  * @brief Default constructor for Gps class.
@@ -122,11 +125,23 @@ void buildPcas03(char *out, size_t outSize, uint8_t rateIdx)
  */
 void Gps::init()
 {
+    setTime = false;
+#ifdef ICENAV_BOARD
+    // Always boot from the receiver. Indoor test mode is CLI-only and must
+    // never persist across power cycles.
+    fixedFakeGpsEnabled = false;
+    isGpsFixed = false;
+    lastFixMs = 0;
+    gpsData.latitude = 0;
+    gpsData.longitude = 0;
+    gpsData.satellites = 0;
+    gpsData.fixMode = gps_fix::STATUS_NONE;
+    gpsData.speed = 0;
+#endif
     if (rtcTimeValid && rtcSavedTime > 0)
     {
         struct timeval tv = { .tv_sec = rtcSavedTime, .tv_usec = 0 };
         settimeofday(&tv, NULL);
-        setTime = true;
         rtcTimeValid = false;
         ESP_LOGI("GPS", "Time restored from RTC: %lld", (long long)rtcSavedTime);
     }
@@ -134,7 +149,10 @@ void Gps::init()
     gpsPort.setRxBufferSize(2048);
 
     if (gpsBaud != 3)
+    {
+        gpsBaudDetected = GPS_BAUD[gpsBaud];
         gpsPort.begin(GPS_BAUD[gpsBaud], SERIAL_8N1, GPS_RX, GPS_TX);
+    }
     else
     {
         gpsBaudDetected = autoBaud();
@@ -195,6 +213,8 @@ void Gps::init()
  */
 float Gps::getLat()
 {
+    if (fixedFakeGpsEnabled)
+        return FIXED_FAKE_GPS_LAT;
     if (fix.valid.location)
         return fix.latitude();
     else if (cfg.getFloat(PKEYS::KLAT_DFL, 0.0f) != 0.0f)
@@ -219,6 +239,8 @@ float Gps::getLat()
  */
 float Gps::getLon()
 {
+    if (fixedFakeGpsEnabled)
+        return FIXED_FAKE_GPS_LON;
     if (fix.valid.location)
         return fix.longitude();
     else if (cfg.getFloat(PKEYS::KLON_DFL, 0.0f) != 0.0f)
@@ -242,19 +264,32 @@ float Gps::getLon()
  */
 void Gps::getGPSData()
 {
-    // GPS Fix
-    if (fix.status != gps_fix::STATUS_NONE)
+    if (fixedFakeGpsEnabled)
+    {
         isGpsFixed = true;
+        gpsData.satellites = 12;
+        gpsData.fixMode = 3;
+        gpsData.speed = 0;
+        gpsData.latitude = FIXED_FAKE_GPS_LAT;
+        gpsData.longitude = FIXED_FAKE_GPS_LON;
+        publishSnapshot();
+        return;
+    }
 
-    // GPS Not fixed
-    if (fix.status == gps_fix::STATUS_NONE)
-        isGpsFixed = false;
+    isGpsFixed = fix.valid.location && fix.valid.status &&
+                 fix.status >= gps_fix::STATUS_STD;
+    if (isGpsFixed)
+    {
+        lastFixMs = millisIDF();
+        gpsData.latitude = getLat();
+        gpsData.longitude = getLon();
+    }
 
     // Satellite Count
-    gpsData.satellites = fix.satellites;
+    gpsData.satellites = fix.valid.satellites ? fix.satellites : 0;
 
     // Fix Mode
-    gpsData.fixMode = fix.status;
+    gpsData.fixMode = isGpsFixed ? fix.status : gps_fix::STATUS_NONE;
 
     // Time and Date
     if (fix.valid.time && fix.valid.date)
@@ -268,13 +303,11 @@ void Gps::getGPSData()
             calculateSun();
             lastSunDay = fix.dateTime.date;
             setTime = true;
-            lv_subject_set_int(&subject_sunrise, lv_subject_get_int(&subject_sunrise) + 1);
         }
         else if (fix.dateTime.date != lastSunDay)
         {
             calculateSun();
             lastSunDay = fix.dateTime.date;
-            lv_subject_set_int(&subject_sunrise, lv_subject_get_int(&subject_sunrise) + 1);
         }
     }
 
@@ -283,15 +316,7 @@ void Gps::getGPSData()
         gpsData.altitude = fix.alt.whole;
 
     // Speed
-    if (fix.valid.speed)
-        gpsData.speed = (uint16_t)fix.speed_kph();
-
-    // Latitude and Longitude
-    if (fix.valid.location)
-    {
-        gpsData.latitude = getLat();
-        gpsData.longitude = getLon();
-    }
+    gpsData.speed = isGpsFixed && fix.valid.speed ? (uint16_t)fix.speed_kph() : 0;
 
     // Heading
     if (fix.valid.heading)
@@ -353,6 +378,15 @@ void Gps::publishSnapshot()
     snapshot.longitude = gpsData.longitude;
     snapshot.heading   = gpsData.heading;
     snapshot.speed     = gpsData.speed;
+    snapshot.altitude  = gpsData.altitude;
+    snapshot.satellites = gpsData.satellites;
+    snapshot.fixMode = gpsData.fixMode;
+    snapshot.hdop = gpsData.hdop;
+    snapshot.pdop = gpsData.pdop;
+    snapshot.vdop = gpsData.vdop;
+    snapshot.valid = isGpsFixed;
+    snapshot.simulated = fixedFakeGpsEnabled || navSet.simNavigation;
+    snapshot.lastFixMs = lastFixMs;
     taskEXIT_CRITICAL(&snapshotMux);
 }
 
@@ -372,6 +406,65 @@ Gps::GpsSnapshot Gps::getSnapshot()
     copy = snapshot;
     taskEXIT_CRITICAL(&snapshotMux);
     return copy;
+}
+
+void Gps::noteReceivedBytes()
+{
+    taskENTER_CRITICAL(&snapshotMux);
+    snapshot.lastRxMs = millisIDF();
+    taskEXIT_CRITICAL(&snapshotMux);
+}
+
+void Gps::expireFix()
+{
+    if (gpsMutex == nullptr || xSemaphoreTake(gpsMutex, 0) != pdTRUE)
+        return;
+    if (!fixedFakeGpsEnabled && isGpsFixed && millisIDF() - lastFixMs > 3000u)
+    {
+        isGpsFixed = false;
+        gpsData.fixMode = gps_fix::STATUS_NONE;
+        gpsData.speed = 0;
+        publishSnapshot();
+    }
+    xSemaphoreGive(gpsMutex);
+}
+
+/**
+ * @brief Enable or disable a fixed indoor-test GPS position.
+ *
+ * @details When enabled, the published GPS position is forced to the requested
+ *          test coordinate while the real GPS receiver remains configured. When
+ *          disabled, the next valid NMEA fix updates the position normally.
+ *
+ * @param enabled True to use the fixed fake position; false to return to real GPS.
+ */
+void Gps::setFixedFakeGPS(bool enabled)
+{
+    if (gpsMutex == nullptr || xSemaphoreTake(gpsMutex, portMAX_DELAY) != pdTRUE)
+        return;
+    fixedFakeGpsEnabled = enabled;
+    if (enabled)
+    {
+        isGpsFixed = true;
+        gpsData.satellites = 12;
+        gpsData.fixMode = 3;
+        gpsData.speed = 0;
+        gpsData.latitude = FIXED_FAKE_GPS_LAT;
+        gpsData.longitude = FIXED_FAKE_GPS_LON;
+        publishSnapshot();
+    }
+    else
+    {
+        isGpsFixed = false;
+        lastFixMs = 0;
+        gpsData.latitude = 0;
+        gpsData.longitude = 0;
+        gpsData.satellites = 0;
+        gpsData.fixMode = gps_fix::STATUS_NONE;
+        gpsData.speed = 0;
+        publishSnapshot();
+    }
+    xSemaphoreGive(gpsMutex);
 }
 
 /**
@@ -464,7 +557,10 @@ long Gps::autoBaud()
  */
 void Gps::setLocalTime(NeoGPS::time_t gpsTime, const char* tz)
 {
-    struct tm timeinfo;
+    // NMEA timestamps are UTC, independent of the selected display timezone.
+    setenv("TZ", "UTC0", 1);
+    tzset();
+    struct tm timeinfo = {};
     timeinfo.tm_year = (2000 + gpsTime.year) - 1900;
     timeinfo.tm_mon = gpsTime.month - 1;
     timeinfo.tm_mday = gpsTime.date;

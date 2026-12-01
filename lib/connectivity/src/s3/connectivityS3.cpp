@@ -32,10 +32,14 @@ public:
         if (WiFi.status() != WL_CONNECTED)
             return;
 
-        if (!MDNS.begin(CONN_HOSTNAME))
-            ESP_LOGE(CONN_TAG, "mDNS init error");
-        else
-            ESP_LOGI(CONN_TAG, "mDNS initialized");
+        #ifdef CONFIG_MDNS_MAX_INTERFACES
+            if (!MDNS.begin(CONN_HOSTNAME))
+                ESP_LOGE(CONN_TAG, "mDNS init error");
+            else
+                ESP_LOGI(CONN_TAG, "mDNS initialized");
+        #else
+            ESP_LOGW(CONN_TAG, "mDNS support is not enabled in this build");
+        #endif
     }
 
     bool isConnected() override

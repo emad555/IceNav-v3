@@ -12,7 +12,8 @@
 #define PANEL_BUS_SPI
 #define PANEL_FREQ_WRITE      79999999
 #define PANEL_FREQ_READ       27000000
-#define PANEL_WIDTH           240
-#define PANEL_HEIGHT          320
+#define PANEL_WIDTH           320
+#define PANEL_HEIGHT          240
+#define PANEL_OFFSET_ROTATION 4
 
 #include "lgfxCommon.hpp"

@@ -84,9 +84,13 @@ class Gps
         void update();
         void setLocalTime(NeoGPS::time_t gpsTime, const char* tz);
         void simFakeGPS(const TrackVector& trackData, uint16_t speed, uint16_t refresh);
+        void setFixedFakeGPS(bool enabled);
+        bool isFixedFakeGPSEnabled() const { return fixedFakeGpsEnabled; }
         float getLat();
         float getLon();
         void getGPSData();
+        void noteReceivedBytes();
+        void expireFix();
 
         /**
         * @struct GpsSnapshot
@@ -99,6 +103,14 @@ class Gps
             float    longitude;   /**< Longitude in decimal degrees. */
             uint16_t heading;     /**< Heading in degrees. */
             uint16_t speed;       /**< Speed in km/h. */
+            int16_t altitude;
+            uint8_t satellites;
+            uint8_t fixMode;
+            float hdop, pdop, vdop;
+            bool valid;
+            bool simulated;
+            uint32_t lastRxMs;
+            uint32_t lastFixMs;
         };
 
         void publishSnapshot();
@@ -165,4 +177,6 @@ class Gps
         float segmentProgress = 0.0f;          /**< Distance covered within the current track segment (m) */
         int simulationIndex = 0;                   /**< Current index in track simulation */
         unsigned long lastSimulationTime = 0;      /**< Timestamp of last simulation update in milliseconds */
+        bool fixedFakeGpsEnabled = false;          /**< Forces a static test location for indoor map testing */
+        uint32_t lastFixMs = 0;
 };

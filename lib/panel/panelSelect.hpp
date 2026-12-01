@@ -14,7 +14,9 @@
  * @details This section conditionally includes the correct header for the selected display/touch panel hardware.
  *          If no supported panel macro is defined, compilation will stop with an error.
  */
-#if defined(ILI9488_XPT2046_SPI)
+#if defined(ST7735S_BUTTONS_SPI)
+    #include "ST7735S_BUTTONS_SPI.hpp"
+#elif defined(ILI9488_XPT2046_SPI)
     #include "ILI9488_XPT2046_SPI.hpp"
 #elif defined(ILI9488_FT5x06_16B)
     #include "ILI9488_FT5x06_16B.hpp"

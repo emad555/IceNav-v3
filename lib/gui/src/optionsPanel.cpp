@@ -286,6 +286,10 @@ void closeSubPanel()
  */
 void hideShowEvent(lv_event_t *e)
 {
+    #ifdef ICENAV_BOARD
+        if (lv_event_get_code(e) == LV_EVENT_PRESSED || lv_event_get_code(e) == LV_EVENT_CLICKED)
+            Serial.printf("MENU event=%u\r\n", (unsigned)lv_event_get_code(e));
+    #endif
     if (lv_event_get_code(e) == LV_EVENT_CLICKED)
     {
         if (isSubPanelOpen)
@@ -342,7 +346,8 @@ static void scrimEvent(lv_event_t *e)
  */
 static lv_obj_t *createOptionCell(lv_obj_t *parent, const char *iconSrc, const char *label, char *action,
                                   lv_event_cb_t cb, int32_t cellW, int32_t cellH,
-                                  lv_obj_t **outIcon, lv_obj_t **outLbl)
+                                  lv_obj_t **outIcon, lv_obj_t **outLbl,
+                                  lv_event_code_t trigger = LV_EVENT_PRESSED)
 {
     int32_t iconSize = (int)(cellW * 0.55f);
 
@@ -356,7 +361,7 @@ static lv_obj_t *createOptionCell(lv_obj_t *parent, const char *iconSrc, const c
     lv_obj_set_style_pad_gap(cell, (int)(4 * scaleBut), 0);
     lv_obj_remove_flag(cell, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_flag(cell, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_event_cb(cell, cb, LV_EVENT_PRESSED, action);
+    lv_obj_add_event_cb(cell, cb, trigger, action);
 
     lv_obj_t *img = lv_image_create(cell);
     lv_image_set_src(img, iconSrc);
@@ -467,13 +472,20 @@ void createOptionsPanel()
     lv_obj_remove_flag(subPanel, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_flag(subPanel, (lv_obj_flag_t)(LV_OBJ_FLAG_FLOATING | LV_OBJ_FLAG_HIDDEN));
 
-    createOptionCell(subPanel, loadIconFile,   "Load",   (char*)"load",   optionEvent, subCellW, subCellH, nullptr, nullptr);
-    createOptionCell(subPanel, editIconFile,   "Edit",   (char*)"edit",   optionEvent, subCellW, subCellH, nullptr, nullptr);
-    createOptionCell(subPanel, deleteIconFile, "Delete", (char*)"delete", optionEvent, subCellW, subCellH, nullptr, nullptr);
+    createOptionCell(subPanel, loadIconFile,   "Load",   (char*)"load",   optionEvent, subCellW, subCellH, nullptr, nullptr, LV_EVENT_CLICKED);
+    createOptionCell(subPanel, editIconFile,   "Edit",   (char*)"edit",   optionEvent, subCellW, subCellH, nullptr, nullptr, LV_EVENT_CLICKED);
+    createOptionCell(subPanel, deleteIconFile, "Delete", (char*)"delete", optionEvent, subCellW, subCellH, nullptr, nullptr, LV_EVENT_CLICKED);
 
     // Floating menu button (FAB)
     int32_t fabSize  = (int)(44 * scaleBut);
     int32_t iconSize = (int)(24 * scaleBut);
+    #ifdef ICENAV_BOARD
+        // The 240x320 scale made this target only 26 px wide at the display edge.
+        // Resistive touch is less accurate there, so give the menu a full-sized
+        // target and leave room between it and the bezel.
+        fabSize = 48;
+        iconSize = 26;
+    #endif
     lv_obj_t *menuBtnWrap = lv_obj_create(mainScreen);
     lv_obj_remove_style_all(menuBtnWrap);
     lv_obj_set_style_bg_color(menuBtnWrap, lv_color_black(), 0);
@@ -484,7 +496,11 @@ void createOptionsPanel()
     lv_obj_set_size(menuBtnWrap, fabSize, fabSize);
     lv_obj_add_flag(menuBtnWrap, (lv_obj_flag_t)(LV_OBJ_FLAG_FLOATING | LV_OBJ_FLAG_CLICKABLE));
     lv_obj_remove_flag(menuBtnWrap, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_align(menuBtnWrap, LV_ALIGN_BOTTOM_RIGHT, -4, -4);
+    #ifdef ICENAV_BOARD
+        lv_obj_align(menuBtnWrap, LV_ALIGN_BOTTOM_RIGHT, -8, -10);
+    #else
+        lv_obj_align(menuBtnWrap, LV_ALIGN_BOTTOM_RIGHT, -4, -4);
+    #endif
     lv_obj_add_event_cb(menuBtnWrap, hideShowEvent, LV_EVENT_ALL, NULL);
     menuBtn = menuBtnWrap;
     LV_IMG_DECLARE(menu);

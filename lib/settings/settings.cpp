@@ -50,7 +50,7 @@ uint16_t speedPosY      = 0;    /**< Speed widget position Y */
 uint16_t sunPosX        = 0;    /**< Sunrise/sunset widget position X */
 uint16_t sunPosY        = 0;    /**< Sunrise/sunset widget position Y */
 bool     enableWeb      = true; /**< Enable or disable web file server */
-bool     showMapToolBar = false;/**< Show Map Toolbar */
+bool     showMapToolBar = true; /**< Show Map Toolbar */
 int8_t   tempOffset     = 0;    /**< BME Temperature offset */
 bool     calculateDST   = false;/**< Daylight Saving Time calculation flag */
 bool     nmeaDebugTileEnabled = false; /**< Show the NMEA debug tile */
@@ -78,7 +78,7 @@ void loadPreferences()
         compass.enableKalmanFilter(cfg.getBool(PKEYS::KKALM_FIL, false));
         compass.setKalmanFilterConst(cfg.getFloat(PKEYS::KKALM_Q, 0.01f),cfg.getFloat(PKEYS::KKALM_R, 0.1f));
     #endif  
-    mapSet.mapRotationComp = cfg.getBool(PKEYS::KMAP_ROT_MODE, false);
+    mapSet.mapRotationComp = cfg.getBool(PKEYS::KMAP_ROT_MODE, true);
     mapSet.showMapCompass = cfg.getBool(PKEYS::KMAP_COMPASS, true);
     mapSet.compassRotation = cfg.getBool(PKEYS::KMAP_COMP_ROT, true);
     mapSet.showMapSpeed = cfg.getBool(PKEYS::KMAP_SPEED, true);
@@ -107,6 +107,12 @@ void loadPreferences()
     zoom = defaultZoom;
     GPS_TX = cfg.getUInt(PKEYS::KGPS_TX, GPS_TX);
     GPS_RX = cfg.getUInt(PKEYS::KGPS_RX, GPS_RX);
+    #ifdef ICENAV_BOARD
+        GPS_TX = GPS_TX_DEFAULT;
+        GPS_RX = GPS_RX_DEFAULT;
+        gpsBaud = 1; // NEO-6M default: 9600 baud. Avoid stale saved auto-baud/pin prefs.
+        navSet.simNavigation = false; // Outdoor boots must use receiver positions.
+    #endif
     enableWeb = cfg.getBool(PKEYS::KWEB_FILE, enableWeb);
     tempOffset = cfg.getInt(PKEYS::KTEMP_OFFS, 0);
     nmeaDebugTileEnabled = cfg.getBool(PKEYS::KNMEA_DEBUG, false);

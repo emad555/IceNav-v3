@@ -26,3 +26,6 @@ opencode.json
 # Test tracks dropped at the repo root. Scoped on purpose: the .gpx under
 # "SD Card File Structure/" belongs to the device and is versioned.
 /*.gpx
+
+# Generated offline map tile images (keep them on the SD card, not in Git).
+**/MAP/**/*.png

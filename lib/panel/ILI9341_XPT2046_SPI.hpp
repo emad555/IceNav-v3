@@ -12,14 +12,15 @@
 
 #define PANEL_TYPE            lgfx::Panel_ILI9341
 #define PANEL_BUS_SPI
-#define PANEL_FREQ_WRITE      79999999
-#define PANEL_FREQ_READ       27000000
+#define PANEL_FREQ_WRITE      40000000
+#define PANEL_FREQ_READ       16000000
 #define PANEL_WIDTH           240
 #define PANEL_HEIGHT          320
 
 #define TOUCH_XPT2046
-#define TOUCH_SPI_HOST        SPI3_HOST
-#define TOUCH_X_MAX           240
-#define TOUCH_Y_MAX           320
+#define TOUCH_SPI_HOST        -1
+#define TOUCH_BUS_SHARED      false
+#define TOUCH_X_MAX           239
+#define TOUCH_Y_MAX           319
 
 #include "lgfxCommon.hpp"

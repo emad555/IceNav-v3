@@ -8,13 +8,21 @@
 
 #include "compass.hpp"
 #include "tft.hpp"
+#include "../../include/hal.hpp"
 #include <esp_log.h>
 #include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
 #include <freertos/task.h>
 #include "esp_timer.h"
 #include "gpsMath.hpp"
 
 static const char* TAG = "COMPASS";
+
+static SemaphoreHandle_t mpuI2cMutex()
+{
+    static SemaphoreHandle_t mutex = xSemaphoreCreateMutex();
+    return mutex;
+}
 
 
 // ============================================================================
@@ -300,7 +308,7 @@ bool HMC5883L_Driver::beginShared(int i2cPort, uint8_t addr)
 MPU9250_Driver::MPU9250_Driver()
     : mpuAddr(MPU9250_ADDRESS), akAddr(AK8963_ADDRESS),
       magX(0), magY(0), magZ(0), asaX(1), asaY(1), asaZ(1),
-      accelScale(16384.0f) {}
+      accelScale(16384.0f), magAvailable(false) {}
 
 /**
  * @brief Reads a single byte from a register.
@@ -315,14 +323,26 @@ MPU9250_Driver::MPU9250_Driver()
  */
 uint8_t MPU9250_Driver::read8(uint8_t addr, uint8_t reg)
 {
+    SemaphoreHandle_t mutex = mpuI2cMutex();
+    if (mutex != NULL)
+        xSemaphoreTake(mutex, pdMS_TO_TICKS(50));
+
+    uint8_t value = 0;
     #ifdef TOUCH_CAPACITIVE
         if (i2cPort >= 0)
         {
             auto result = lgfx::i2c::readRegister8(i2cPort, addr, reg);
-            return result.has_value() ? result.value() : 0;
+            value = result.has_value() ? result.value() : 0;
         }
+        else
     #endif
-    return i2c.read8(addr, reg);
+        {
+            value = i2c.read8(addr, reg);
+        }
+
+    if (mutex != NULL)
+        xSemaphoreGive(mutex);
+    return value;
 }
 
 /**
@@ -334,14 +354,23 @@ uint8_t MPU9250_Driver::read8(uint8_t addr, uint8_t reg)
  */
 void MPU9250_Driver::write8(uint8_t addr, uint8_t reg, uint8_t value)
 {
+    SemaphoreHandle_t mutex = mpuI2cMutex();
+    if (mutex != NULL)
+        xSemaphoreTake(mutex, pdMS_TO_TICKS(50));
+
     #ifdef TOUCH_CAPACITIVE
         if (i2cPort >= 0)
         {
             lgfx::i2c::writeRegister8(i2cPort, addr, reg, value);
-            return;
         }
+        else
     #endif
-    i2c.write8(addr, reg, value);
+        {
+            i2c.write8(addr, reg, value);
+        }
+
+    if (mutex != NULL)
+        xSemaphoreGive(mutex);
 }
 
 /**
@@ -354,14 +383,23 @@ void MPU9250_Driver::write8(uint8_t addr, uint8_t reg, uint8_t value)
  */
 void MPU9250_Driver::readBytes(uint8_t addr, uint8_t reg, uint8_t *buffer, size_t len)
 {
+    SemaphoreHandle_t mutex = mpuI2cMutex();
+    if (mutex != NULL)
+        xSemaphoreTake(mutex, pdMS_TO_TICKS(50));
+
     #ifdef TOUCH_CAPACITIVE
         if (i2cPort >= 0)
         {
             lgfx::i2c::readRegister(i2cPort, addr, reg, buffer, len);
-            return;
         }
+        else
     #endif
-    i2c.readBytes(addr, reg, buffer, len);
+        {
+            i2c.readBytes(addr, reg, buffer, len);
+        }
+
+    if (mutex != NULL)
+        xSemaphoreGive(mutex);
 }
 
 /**
@@ -388,17 +426,48 @@ int16_t MPU9250_Driver::read16LE(uint8_t addr, uint8_t reg)
  * @param ay Y-axis acceleration in g.
  * @param az Z-axis acceleration in g.
  */
+void MPU9250_Driver::readAll(float &ax, float &ay, float &az,
+                            float &gx, float &gy, float &gz, float &temperature)
+{
+    uint8_t buffer[14] = {};
+    readBytes(mpuAddr, MPU9250_REG_ACCEL_XOUT, buffer, sizeof(buffer));
+    auto raw = [&](int offset) {
+        return static_cast<int16_t>((buffer[offset] << 8) | buffer[offset + 1]);
+    };
+    ax = raw(0) / accelScale;
+    ay = raw(2) / accelScale;
+    az = raw(4) / accelScale;
+    temperature = raw(6) / 333.87f + 21.0f;
+    gx = raw(8) / 131.0f;
+    gy = raw(10) / 131.0f;
+    gz = raw(12) / 131.0f;
+}
+
+/**
+ * @brief Reads accelerometer data from the MPU9250.
+ *
+ * @details Reads 6 bytes starting at ACCEL_XOUT_H and converts to g units.
+ *
+ * @param ax X-axis acceleration in g.
+ * @param ay Y-axis acceleration in g.
+ * @param az Z-axis acceleration in g.
+ */
 void MPU9250_Driver::readAccel(float &ax, float &ay, float &az)
 {
     uint8_t buffer[6];
     readBytes(mpuAddr, MPU9250_REG_ACCEL_XOUT, buffer, 6);
-    ax = (int16_t)((buffer[0] << 8) | buffer[1]) / accelScale;
-    ay = (int16_t)((buffer[2] << 8) | buffer[3]) / accelScale;
-    az = (int16_t)((buffer[4] << 8) | buffer[5]) / accelScale;
+
+    int16_t rawX = (buffer[0] << 8) | buffer[1];
+    int16_t rawY = (buffer[2] << 8) | buffer[3];
+    int16_t rawZ = (buffer[4] << 8) | buffer[5];
+
+    ax = rawX / accelScale;
+    ay = rawY / accelScale;
+    az = rawZ / accelScale;
 }
 
 /**
- * @brief Initializes the MPU9250 and AK8963 magnetometer.
+ * @brief Initializes the MPU9250.
  *
  * @param addr MPU9250 I2C address (default 0x68).
  * @return true if initialization successful, false otherwise.
@@ -437,6 +506,7 @@ bool MPU9250_Driver::beginShared(int i2cPort, uint8_t addr)
 bool MPU9250_Driver::bringUp(uint8_t addr)
 {
     mpuAddr = addr;
+    magAvailable = false;
 
     // Check MPU9250 WHO_AM_I
     uint8_t whoAmI = read8(mpuAddr, MPU9250_REG_WHO_AM_I);
@@ -454,12 +524,17 @@ bool MPU9250_Driver::bringUp(uint8_t addr)
     write8(mpuAddr, MPU9250_REG_INT_PIN, 0x02);
     vTaskDelay(pdMS_TO_TICKS(10));
 
+    // Configure accelerometer/gyro even when the AK8963 compass is absent.
+    write8(mpuAddr, MPU9250_REG_ACCEL_CFG, 0x00);
+    write8(mpuAddr, 0x1B, 0x00); // Gyroscope: +/-250 degrees/s (131 LSB per degree/s)
+    accelScale = 16384.0f;
+
     // Check AK8963 WHO_AM_I
     uint8_t akId = read8(akAddr, AK8963_REG_WIA);
     if (akId != 0x48)
     {
-        ESP_LOGE(TAG, "AK8963 not found, WIA: 0x%02X", akId);
-        return false;
+        ESP_LOGW(TAG, "AK8963 magnetometer not found, WIA: 0x%02X; accel/gyro remain enabled", akId);
+        return true;
     }
 
     // Power down AK8963 before changing mode
@@ -487,10 +562,7 @@ bool MPU9250_Driver::bringUp(uint8_t addr)
     // Set continuous measurement mode 2 (100Hz) with 16-bit resolution
     write8(akAddr, AK8963_REG_CNTL1, 0x16);
     vTaskDelay(pdMS_TO_TICKS(10));
-
-    // Configure accelerometer: ±2g range (accelScale = 16384)
-    write8(mpuAddr, MPU9250_REG_ACCEL_CFG, 0x00);
-    accelScale = 16384.0f;
+    magAvailable = true;
 
     return true;
 }
@@ -503,6 +575,9 @@ bool MPU9250_Driver::bringUp(uint8_t addr)
  */
 void MPU9250_Driver::readSensor()
 {
+    if (!magAvailable)
+        return;
+
     // Check if data is ready
     uint8_t st1 = read8(akAddr, AK8963_REG_ST1);
     if (!(st1 & 0x01))
@@ -668,6 +743,9 @@ bool Compass::read(float &x, float &y, float &z)
 #endif
 
 #ifdef IMU_MPU9250
+    if (!IMU.hasMagnetometer())
+        return false;
+
     IMU.readSensor();
     x = IMU.getMagX_uT();
     y = IMU.getMagY_uT();
@@ -699,6 +777,55 @@ int Compass::getHeading()
 
     if (!read(x, y, z))
     {
+#ifdef IMU_MPU9250
+        if (!IMU.hasMagnetometer())
+        {
+            static uint64_t lastUs = 0;
+            uint64_t nowUs = esp_timer_get_time();
+            if (lastUs != 0 && (nowUs - lastUs) < 50000)
+            {
+                int cachedHeading = static_cast<int>(headingSmooth * (180.0f / M_PI));
+                if (cachedHeading < 0)
+                    cachedHeading += 360;
+                if (cachedHeading >= 360)
+                    cachedHeading -= 360;
+                return cachedHeading;
+            }
+
+            if (lastUs == 0)
+                lastUs = nowUs;
+
+            float ax = 0.0f;
+            float ay = 0.0f;
+            float az = 0.0f;
+            float gx = 0.0f;
+            float gy = 0.0f;
+            float gz = 0.0f;
+            float temperature = 0.0f;
+            IMU.readAll(ax, ay, az, gx, gy, gz, temperature);
+
+            float dt = (nowUs - lastUs) / 1000000.0f;
+            lastUs = nowUs;
+            if (dt < 0.0f || dt > 0.25f)
+                dt = 0.02f;
+
+            // Gyro fallback for MPU-6500 style boards without AK8963 compass.
+            // This drifts, but it gives indoor cursor/map movement for testing.
+            if (fabsf(gz) < 1.5f)
+                gz = 0.0f;
+
+            float headingDeg = headingSmooth * (180.0f / M_PI);
+            headingDeg += gz * dt;
+            while (headingDeg < 0.0f)
+                headingDeg += 360.0f;
+            while (headingDeg >= 360.0f)
+                headingDeg -= 360.0f;
+
+            headingSmooth = headingDeg * (M_PI / 180.0f);
+            headingPrevious = headingSmooth;
+            return static_cast<int>(headingDeg);
+        }
+#endif
         int headingDeg = static_cast<int>(headingSmooth * (180.0f / M_PI));
         if (headingDeg < 0)
             headingDeg += 360;
@@ -772,6 +899,47 @@ int Compass::getHeading()
  */
 void Compass::calibrate()
 {
+#ifdef BUTTON_CURSOR
+    {
+        pinMode(BUTTON_SELECT_PIN, INPUT_PULLUP);
+        tft.fillScreen(TFT_BLACK);
+        tft.setTextColor(TFT_WHITE, TFT_BLACK);
+        tft.setTextSize(1);
+        tft.setCursor(0, 12);
+        tft.println("Compass calibration");
+        tft.println("Press SELECT to start");
+        while (!digitalRead(BUTTON_SELECT_PIN)) vTaskDelay(pdMS_TO_TICKS(20));
+        while (digitalRead(BUTTON_SELECT_PIN)) vTaskDelay(pdMS_TO_TICKS(20));
+        while (!digitalRead(BUTTON_SELECT_PIN)) vTaskDelay(pdMS_TO_TICKS(20));
+        float x = 0, y = 0, z = 0;
+        read(x, y, z);
+        maxX = minX = x;
+        maxY = minY = y;
+        const uint32_t started = millis();
+        while (millis() - started < COMPASS_CAL_TIME) {
+            read(x, y, z);
+            if (x > maxX) maxX = x;
+            if (x < minX) minX = x;
+            if (y > maxY) maxY = y;
+            if (y < minY) minY = y;
+            tft.setCursor(0, 55);
+            tft.printf("Rotate device: %lus ",
+                (unsigned long)((COMPASS_CAL_TIME - (millis() - started)) / 1000));
+            vTaskDelay(pdMS_TO_TICKS(20));
+        }
+        offX = (maxX + minX) / 2;
+        offY = (maxY + minY) / 2;
+        cfg.saveFloat(PKEYS::KCOMP_OFFSET_X, offX);
+        cfg.saveFloat(PKEYS::KCOMP_OFFSET_Y, offY);
+        tft.setCursor(0, 90);
+        tft.println("Done. Press SELECT.");
+        while (!digitalRead(BUTTON_SELECT_PIN)) vTaskDelay(pdMS_TO_TICKS(20));
+        while (digitalRead(BUTTON_SELECT_PIN)) vTaskDelay(pdMS_TO_TICKS(20));
+        while (!digitalRead(BUTTON_SELECT_PIN)) vTaskDelay(pdMS_TO_TICKS(20));
+        return;
+    }
+#endif
+
     bool cal = 1;
     float y = 0.0f;
     float x = 0.0f;

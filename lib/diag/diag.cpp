@@ -171,6 +171,14 @@ void diagBootReport()
     ESP_LOGI(TAG, "Reset reason: %s%s", resetReasonStr(reason),
              hasCoredump ? " (coredump stored)" : "");
 
+    #ifdef ICENAV_BOARD
+        // This board runs the display and SD card on the same SPI wires. The
+        // navigation card contains prebuilt maps and is often moved between
+        // the device and a computer. Keep boot diagnostics in the console and
+        // flash coredump partition instead of modifying FAT at every boot.
+        return;
+    #endif
+
     if (!storage.getSdLoaded())
         return;
 

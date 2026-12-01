@@ -21,12 +21,25 @@
 #ifdef BME280
     #include "bme.hpp"
 #endif
-#ifdef ENABLE_IMU
+#ifdef MPU6050
     #include "imu.hpp"
 #endif
 
 void initHAL()
 {
+    #ifdef ICENAV_BOARD
+        // Keep inactive devices off the shared SPI MISO line before touch or
+        // display initialization, including first-boot touch calibration.
+        pinMode(SD_CS, OUTPUT);
+        digitalWrite(SD_CS, HIGH);
+        pinMode(SD_MISO, INPUT_PULLUP);
+        pinMode(TFT_SPI_CS, OUTPUT);
+        digitalWrite(TFT_SPI_CS, HIGH);
+        #ifdef ILI9341_XPT2046_SPI
+            pinMode(TCH_SPI_CS, OUTPUT);
+            digitalWrite(TCH_SPI_CS, HIGH);
+        #endif
+    #endif
     #ifdef POWER_SAVE
         pinMode(BOARD_BOOT_PIN, INPUT_PULLUP);
         #ifdef ICENAV_BOARD
@@ -72,7 +85,7 @@ void initHAL()
             compass.initShared();
             vTaskDelay(pdMS_TO_TICKS(50));
         #endif
-        #ifdef ENABLE_IMU
+        #ifdef MPU6050
             initIMU();
         #endif
     #endif

@@ -10,6 +10,7 @@
 #include "esp_timer.h"
 #include "esp_log.h"
 #include "settings.hpp"
+#include "gpsMath.hpp"
 
 static const char* TAG_ROUTER = "ROUTER";
 
@@ -57,6 +58,19 @@ RouterResult Router::route(float src_lat, float src_lon,
         return RouterResult::NO_PATH;
     }
 
+    // The nearest cached graph node may be many kilometres away when the
+    // installed ROUTE.bin does not cover the current position or waypoint.
+    // Such a path would start/end in the wrong place and draw a stray line.
+    float src_node_lat, src_node_lon, dst_node_lat, dst_node_lon;
+    if (!loader.getNodeCoords(src_node, src_node_lat, src_node_lon) ||
+        !loader.getNodeCoords(dst_node, dst_node_lat, dst_node_lon) ||
+        calcDist(src_lat, src_lon, src_node_lat, src_node_lon) > 1000.0f ||
+        calcDist(dst_lat, dst_lon, dst_node_lat, dst_node_lon) > 1000.0f)
+    {
+        ESP_LOGW(TAG_ROUTER, "Route endpoints are outside the installed road graph");
+        return RouterResult::NO_PATH;
+    }
+
     out_track = astarRoute(loader, src_node, dst_node, (float)navSet.routeSpeed);
 
     int64_t t_end = esp_timer_get_time();
@@ -67,7 +81,7 @@ RouterResult Router::route(float src_lat, float src_lon,
              elapsed_us, elapsed_us / 1000,
              (unsigned)out_track.size());
 
-    if (out_track.empty())
+    if (out_track.size() < 2)
         return RouterResult::NO_PATH;
 
     return RouterResult::OK;

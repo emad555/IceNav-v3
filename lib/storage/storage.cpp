@@ -9,6 +9,7 @@
 #include "storage.hpp"
 #include "../../include/hal.hpp"
 #include "driver/gpio.h"
+#include "soc/spi_struct.h"
 #include "esp_log.h"
 #include "esp_vfs_fat.h"
 #include "driver/sdspi_host.h"
@@ -22,6 +23,13 @@
 static const char *TAG = "STORAGE";
 
 Storage storage;
+
+SemaphoreHandle_t sharedSpiDisplayMutex()
+{
+    static StaticSemaphore_t buffer;
+    static SemaphoreHandle_t mutex = xSemaphoreCreateMutexStatic(&buffer);
+    return mutex;
+}
 
 /**
  * @brief Formats a byte size as a human-readable string with appropriate units.
@@ -226,11 +234,178 @@ esp_err_t Storage::initSD()
 		}
 	#else
 		pinMode(SD_CS, OUTPUT);
-		digitalWrite(SD_CS, LOW);
+		digitalWrite(SD_CS, HIGH);
+		pinMode(SD_MISO, INPUT_PULLUP);
+		#if defined(ICENAV_BOARD) || defined(ST7735S_BUTTONS_SPI)
+			pinMode(TFT_SPI_CS, OUTPUT);
+			digitalWrite(TFT_SPI_CS, HIGH);
+			#if defined(ILI9341_XPT2046_SPI)
+				pinMode(TCH_SPI_CS, OUTPUT);
+				digitalWrite(TCH_SPI_CS, HIGH);
+			#endif
+		#endif
 
-		SPI.begin(SD_CLK, SD_MISO, SD_MOSI);
-		
-		if (!SD.begin(SD_CS, SPI, 20000000, "/sdcard")) 
+		uint32_t sdFreqHz = 1000000;
+#if !defined(ICENAV_BOARD)
+		if (!SPI.begin(SD_CLK, SD_MISO, SD_MOSI))
+		{
+			Serial.println("SD: SPI.begin failed");
+			isSdLoaded = false;
+			return ESP_FAIL;
+		}
+		gpio_pullup_en((gpio_num_t)SD_MISO);
+		gpio_pulldown_dis((gpio_num_t)SD_MISO);
+#endif
+
+#if defined(ICENAV_BOARD)
+		// Bring the card up with bit-bang SPI first. The shared hardware host
+		// often leaves SPI2 half-duplex after the panel init; bit-bang avoids
+		// that, and also lets us print exact R1 tokens for each step.
+		SPI.end();
+		pinMode(TFT_SPI_CS, OUTPUT);
+		digitalWrite(TFT_SPI_CS, HIGH);
+		pinMode(TCH_SPI_CS, OUTPUT);
+		digitalWrite(TCH_SPI_CS, HIGH);
+		pinMode(SD_CLK, OUTPUT);
+		pinMode(SD_MOSI, OUTPUT);
+		pinMode(SD_MISO, INPUT_PULLUP);
+		pinMode(SD_CS, OUTPUT);
+		digitalWrite(SD_CLK, LOW);
+		digitalWrite(SD_MOSI, HIGH);
+		digitalWrite(SD_CS, HIGH);
+		delay(50);
+
+		auto crc7 = [](const uint8_t *data, size_t len) -> uint8_t {
+			uint8_t crc = 0;
+			for (size_t i = 0; i < len; ++i)
+			{
+				uint8_t byte = data[i];
+				for (int b = 0; b < 8; ++b)
+				{
+					crc <<= 1;
+					if ((byte ^ crc) & 0x80)
+						crc ^= 0x09;
+					byte <<= 1;
+				}
+			}
+			return (uint8_t)((crc << 1) | 0x01);
+		};
+		auto bbTransfer = [](uint8_t value) -> uint8_t {
+			uint8_t read = 0;
+			for (int bit = 7; bit >= 0; --bit)
+			{
+				digitalWrite(SD_MOSI, (value >> bit) & 0x01);
+				delayMicroseconds(4);
+				digitalWrite(SD_CLK, HIGH);
+				read = (uint8_t)((read << 1) | (gpio_get_level((gpio_num_t)SD_MISO) & 0x01));
+				delayMicroseconds(4);
+				digitalWrite(SD_CLK, LOW);
+			}
+			return read;
+		};
+		auto bbCmdRaw = [&](uint8_t cmd, uint32_t arg, uint32_t *resp32, bool releaseCs) -> uint8_t {
+			uint8_t packet[6] = {
+				(uint8_t)(0x40 | cmd),
+				(uint8_t)(arg >> 24), (uint8_t)(arg >> 16),
+				(uint8_t)(arg >> 8), (uint8_t)arg, 0x01};
+			packet[5] = crc7(packet, 5);
+			digitalWrite(SD_CS, LOW);
+			delayMicroseconds(20);
+			bbTransfer(0xFF);
+			for (uint8_t byte : packet)
+				bbTransfer(byte);
+			uint8_t response = 0xFF;
+			for (int i = 0; i < 32; ++i)
+			{
+				response = bbTransfer(0xFF);
+				if ((response & 0x80) == 0)
+					break;
+			}
+			if ((cmd == 8 || cmd == 58) && resp32)
+			{
+				*resp32 = 0;
+				for (int i = 0; i < 4; ++i)
+					*resp32 = (*resp32 << 8) | bbTransfer(0xFF);
+			}
+			if (releaseCs)
+			{
+				digitalWrite(SD_CS, HIGH);
+				bbTransfer(0xFF);
+			}
+			return response;
+		};
+		auto bbCmd = [&](uint8_t cmd, uint32_t arg, uint32_t *resp32 = nullptr) -> uint8_t {
+			return bbCmdRaw(cmd, arg, resp32, true);
+		};
+
+		for (int i = 0; i < 100; ++i)
+			bbTransfer(0xFF);
+
+		uint8_t softIdle = 0xFF;
+		for (int attempt = 0; attempt < 10 && softIdle != 0x01; ++attempt)
+		{
+			softIdle = bbCmd(0, 0);
+			delay(20);
+		}
+		uint8_t crcOff = bbCmd(59, 0);
+		uint32_t ifCond = 0;
+		uint8_t cmd8 = bbCmd(8, 0x1AAu, &ifCond);
+		uint32_t ocr = 0;
+		uint8_t cmd58 = bbCmd(58, 0, &ocr);
+		uint8_t softReady = 0xFF;
+		uint8_t usedCmd55 = 0xFF;
+		const uint32_t opArgs[] = {0x40000000u, 0x40100000u, 0u};
+		for (uint32_t opArg : opArgs)
+		{
+			const uint32_t softStart = millis();
+			do
+			{
+				// Keep CS low across CMD55 + ACMD41; some cards reject a
+				// deselect between the application command prefix and ACMD41.
+				usedCmd55 = bbCmdRaw(55, 0, nullptr, false);
+				softReady = bbCmdRaw(41, opArg, nullptr, true);
+				if (softReady == 0x00)
+					break;
+				delay(20);
+			} while (softReady == 0x01 && (millis() - softStart) < 5000);
+			Serial.printf("SD soft: ACMD41 arg=%08X -> %02X (CMD55=%02X)\r\n",
+			              (unsigned)opArg, softReady, usedCmd55);
+			if (softReady == 0x00)
+				break;
+		}
+		uint32_t ocrAfter = 0;
+		uint8_t cmd58b = bbCmd(58, 0, &ocrAfter);
+		Serial.printf("SD soft: CMD0=%02X CRC59=%02X CMD8=%02X/%08X CMD58=%02X/%08X ready=%02X OCR2=%02X/%08X\r\n",
+		              softIdle, crcOff, cmd8, (unsigned)ifCond, cmd58, (unsigned)ocr,
+		              softReady, cmd58b, (unsigned)ocrAfter);
+
+		if (!SPI.begin(SD_CLK, SD_MISO, SD_MOSI))
+		{
+			Serial.println("SD: SPI.begin failed after soft probe");
+			isSdLoaded = false;
+			return ESP_FAIL;
+		}
+		gpio_pullup_en((gpio_num_t)SD_MISO);
+		GPSPI2.user.sio = 0;
+		GPSPI2.user.doutdin = 1;
+		GPSPI2.user.usr_mosi = 1;
+		GPSPI2.user.usr_miso = 1;
+		sdFreqHz = 400000;
+#endif
+
+		bool mounted = SD.begin(SD_CS, SPI, sdFreqHz, "/sdcard");
+#if defined(ICENAV_BOARD)
+		if (!mounted)
+		{
+			// One more attempt at the lowest practical SPI clock.
+			SD.end();
+			GPSPI2.user.sio = 0;
+			GPSPI2.user.doutdin = 1;
+			delay(100);
+			mounted = SD.begin(SD_CS, SPI, 100000, "/sdcard");
+		}
+#endif
+		if (!mounted)
 		{
 			ESP_LOGE(TAG,"SD Card Mount Failed");
 			isSdLoaded = false;
@@ -556,6 +731,19 @@ size_t Storage::write(FILE *file, const char *buffer, size_t size)
  */
 bool Storage::exists(const char *path)
 {
+	#ifdef SPI_SHARED
+		if (SD.exists(path))
+			return true;
+		if (strncmp(path, "/sdcard", 7) == 0)
+		{
+			const char *sdPath = path + 7;
+			if (*sdPath == '\0')
+				sdPath = "/";
+			if (SD.exists(sdPath))
+				return true;
+		}
+	#endif
+
 	struct stat st;
 	if (xSemaphoreTake(sdMutex, pdMS_TO_TICKS(1000)) != pdTRUE)
 		return false;

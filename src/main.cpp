@@ -54,6 +54,10 @@ extern Maps mapView;
  */
 void setup()
 {
+    #ifdef ICENAV_BOARD
+        Serial.begin(115200);
+        Serial.println("BOOT: setup entered");
+    #endif
     #if defined(CONFIG_IDF_TARGET_ESP32P4) && !defined(WAVESHARE_P4_35)
         // Power-off wakeup: re-sleep until the power button is pressed.
         if (esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_TIMER)
@@ -73,15 +77,45 @@ void setup()
     sensorMutex       = xSemaphoreCreateMutex();
     lutInit = initTrigLUT();
     initHAL();
-    bool sdOk     = (storage.initSD()     == ESP_OK);
+    #ifdef ICENAV_BOARD
+        Serial.println("BOOT: HAL ready");
+    #endif
+    bool sdOk = false;
+    #ifdef ICENAV_BOARD
+        // Hold the panel in reset so its SDO cannot clamp the shared MISO
+        // line, then mount the card before LovyanGFX takes the bus.
+        pinMode(TFT_SPI_RST, OUTPUT);
+        digitalWrite(TFT_SPI_RST, LOW);
+        Serial.println("BOOT: SD before display");
+        sdOk = (storage.initSD() == ESP_OK);
+        Serial.printf("BOOT: SD before display %s\r\n", sdOk ? "mounted" : "failed");
+    #else
+        sdOk = (storage.initSD() == ESP_OK);
+    #endif
     bool spiffsOk = (storage.initSPIFFS() == ESP_OK);
-    if (!sdOk)
-        ESP_LOGE("main", "SD card init failed — map data unavailable");
+    #ifdef ICENAV_BOARD
+        Serial.printf("BOOT: LittleFS %s\r\n", spiffsOk ? "ready" : "failed");
+    #endif
     if (!spiffsOk)
         ESP_LOGE("main", "SPIFFS init failed — assets unavailable");
-    diagBootReport();
     battery.initADC();
     initTFT();
+    #ifdef ICENAV_BOARD
+        Serial.printf("BOOT: TFT ready %ux%u\r\n", TFT_WIDTH, TFT_HEIGHT);
+    #endif
+    #ifdef ICENAV_BOARD
+        if (!sdOk)
+        {
+            vTaskDelay(pdMS_TO_TICKS(200));
+            sdOk = (storage.initSD() == ESP_OK);
+        }
+    #endif
+    if (!sdOk)
+        ESP_LOGE("main", "SD card init failed — map data unavailable");
+    #ifdef ICENAV_BOARD
+        Serial.printf("BOOT: SD %s\r\n", sdOk ? "mounted" : "missing");
+    #endif
+    diagBootReport();
     #ifdef WAVESHARE_P4_35
         // AXP2101 shares the touch I2C bus, already brought up by initTFT()
         // (LovyanGFX owns the port; see i2c_espidf's P4 guard).
@@ -107,7 +141,7 @@ void setup()
     #endif
     createGpxFolders();
     loadPreferences();
-    mapView.initMap(tft.width(), tft.height() - statusBarHeight);
+    mapView.initMap(TFT_WIDTH, TFT_HEIGHT - statusBarHeight);
     gps.init();
     initLVGL();
     #if CONFIG_IDF_TARGET_ESP32P4
@@ -119,11 +153,13 @@ void setup()
         lv_obj_invalidate(lv_screen_active());
         lv_refr_now(display_drv);
     #endif
-    if (!sdOk)
-    {
-        showMsg(LV_SYMBOL_WARNING, "SD card not found\nMap data unavailable");
-        vTaskDelay(pdMS_TO_TICKS(2000));
-    }
+    #ifndef ICENAV_BOARD
+        if (!sdOk)
+        {
+            showMsg(LV_SYMBOL_WARNING, "SD card not found\nMap data unavailable");
+            vTaskDelay(pdMS_TO_TICKS(2000));
+        }
+    #endif
     gps.gpsData.latitude = gps.getLat();
     gps.gpsData.longitude = gps.getLon();
     gps.publishSnapshot();
@@ -141,15 +177,8 @@ void setup()
         fileServer().start();
     vTaskSuspend(guiTaskHandle);
     splashScreen();
-    if (isGpsFixed)
-    {
-        isSearchingSat = false;
-        loadMainScreen();
-    }
-    else
-    {
-        resumeSatSearch();
-    }
+    isSearchingSat = false;
+    loadMainScreen();
     vTaskResume(guiTaskHandle);
     forceMapRedraw();
 }
@@ -159,6 +188,39 @@ void setup()
  */
 void loop()
 {
+    #ifdef ICENAV_BOARD
+        // The shared display/SD bus can become ready only after the UI starts.
+        // Retry a few times here, then stop to avoid repeated display glitches.
+        static uint8_t sdLateAttempts = 0;
+        static uint32_t sdNextRetryMs = 0;
+        if (!storage.getSdLoaded() && sdLateAttempts < 3)
+        {
+            const uint32_t now = millis();
+            if (sdNextRetryMs == 0)
+                sdNextRetryMs = now + 3000;
+            if ((int32_t)(now - sdNextRetryMs) >= 0)
+            {
+                if (lvgl_mutex != nullptr && xSemaphoreTake(lvgl_mutex, pdMS_TO_TICKS(500)) == pdTRUE)
+                {
+                    ++sdLateAttempts;
+                    const bool mounted = (storage.initSD() == ESP_OK);
+                    Serial.printf("SD auto retry %u: %s\r\n", sdLateAttempts, mounted ? "mounted" : "failed");
+                    if (mounted)
+                    {
+                        createGpxFolders();
+                        mapView.updateMap();
+                        forceMapRedraw();
+                    }
+                    xSemaphoreGive(lvgl_mutex);
+                    sdNextRetryMs = millis() + 4000;
+                }
+                else
+                {
+                    sdNextRetryMs = now + 500;
+                }
+            }
+        }
+    #endif
     if (enableWeb)
         fileServer().process();
 

@@ -29,6 +29,7 @@ bool isTrackLoaded = false;
 
 lv_obj_t *listGPXScreen;                /**< Add Waypoint screen */
 static bool longPressHandled = false;   /**< Guard to prevent repeated long-press action per gesture */
+static bool clickActionHandled = false;  /**< Guard to avoid duplicate click/long-press actions per gesture */
 
 /**
  * @brief Loads a GPX waypoint or track from the selected file.
@@ -38,7 +39,6 @@ static bool longPressHandled = false;   /**< Guard to prevent repeated long-pres
  */
 static void handleGpxLoad(GPXParser &gpx, const char *gpxName)
 {
-    showMsg(LV_SYMBOL_DOWNLOAD, " Loading data...", false);
     if (gpxWaypoint)
     {
         loadWpt = gpx.getWaypointInfo(gpxName);
@@ -174,7 +174,6 @@ static void handleGpxLoad(GPXParser &gpx, const char *gpxName)
         mapView.updateMap();
         lv_obj_send_event(mapTile, LV_EVENT_REFRESH, NULL);
     }
-    closeMsg();
     loadMainScreen();
 }
 
@@ -240,22 +239,37 @@ void gpxListEvent(lv_event_t *event)
 {
     lv_event_code_t code = lv_event_get_code(event);
     lv_obj_t *obj = (lv_obj_t *)lv_event_get_current_target(event);
-    uint32_t row;
-    uint32_t col;
+    uint32_t row = 0;
+    uint32_t col = 0;
 
-    if (code == LV_EVENT_RELEASED)
-        longPressHandled = false;
-
-    if (code == LV_EVENT_LONG_PRESSED && !longPressHandled)
+    if (code == LV_EVENT_PRESSED)
     {
-        longPressHandled = true;
+        longPressHandled = false;
+        clickActionHandled = false;
+    }
+
+    if ((code == LV_EVENT_CLICKED || code == LV_EVENT_LONG_PRESSED) && !clickActionHandled)
+    {
+        if (code == LV_EVENT_LONG_PRESSED)
+            longPressHandled = true;
+        clickActionHandled = true;
         lv_table_get_selected_cell(obj, &row, &col);
+
+        // A table reports the tapped column, but column 0 is always the
+        // waypoint/track name and column 1 is always its source file. Do not
+        // read col + 1: tapping the file column used to address column 2.
+        if (row >= lv_table_get_row_count(obj))
+            return;
 
         if (row != 0)
         {
-            const char *sel = lv_table_get_cell_value(obj, row, col);
+            const char *sel = lv_table_get_cell_value(obj, row, 0);
+            const char *gpxFile = lv_table_get_cell_value(obj, row, 1);
+            if (sel == nullptr || sel[0] == '\0' || gpxFile == nullptr || gpxFile[0] == '\0')
+                return;
             const char *gpxName = (strlen(sel) > 6) ? sel + 6 : sel;
-            const char *gpxFile = lv_table_get_cell_value(obj, row, col + 1);
+
+            gpxFileFolder[0] = '\0';
 
             if (gpxWaypoint)
                 snprintf(gpxFileFolder, sizeof(gpxFileFolder), "%s/%s", wptFolder, gpxFile);
@@ -264,7 +278,7 @@ void gpxListEvent(lv_event_t *event)
 
             GPXParser gpx(gpxFileFolder);
 
-            if (sel != nullptr && sel[0] != '\0')
+            if (gpxFileFolder[0] != '\0')
             {
                 switch (gpxAction)
                 {
@@ -317,10 +331,10 @@ void createGpxListScreen()
 void updateGpxListScreen()
 {
     longPressHandled = false;
+    clickActionHandled = false;
     lv_obj_clean(listGPXScreen);
     lv_table_set_row_count(listGPXScreen, 1);
     isMainScreen = false;
-    showMsg(LV_SYMBOL_DOWNLOAD," Getting files...");
     if (isWaypointOpt)
     {
         gpxWaypoint = true;
@@ -338,6 +352,8 @@ void updateGpxListScreen()
                 totalGpx++;
             }
         }
+        if (totalGpx == 1)
+            lv_table_set_cell_value(listGPXScreen, 1, 0, "No waypoints on SD card");
     }
     if (isTrackOpt)
     {
@@ -356,6 +372,7 @@ void updateGpxListScreen()
                 totalGpx++;
             }
         }
+        if (totalGpx == 1)
+            lv_table_set_cell_value(listGPXScreen, 1, 0, "No tracks on SD card");
     }
-    closeMsg();
 }

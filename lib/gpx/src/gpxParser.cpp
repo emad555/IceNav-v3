@@ -57,7 +57,7 @@ std::map<std::string, std::vector<std::string>> GPXParser::getTagElementList(con
     struct dirent* entry;
     while ((entry = readdir(dir)) != nullptr)
     {
-        if (entry->d_type == DT_REG)
+        if (entry->d_name[0] != '.')
         {
             std::string fileName = entry->d_name;
             if (fileName.size() >= 4 && fileName.substr(fileName.size() - 4) == ".gpx")
@@ -101,7 +101,8 @@ std::map<std::string, std::vector<std::string>> GPXParser::getTagElementList(con
                     }
                     fclose(file);
                 }
-                elementsByFile[fileName] = elementValue;
+                if (file)
+                    elementsByFile[fileName] = std::move(elementValue);
             }
         }
     }
@@ -156,6 +157,8 @@ bool GPXParser::deleteTagByName(const char* tag, const char* name)
 wayPoint GPXParser::getWaypointInfo(const char* name)
 {
     wayPoint wp = {0};
+    if (name == nullptr || name[0] == '\0')
+        return wp;
     tinyxml2::XMLDocument doc;
     if (doc.LoadFile(filePath.c_str()) != tinyxml2::XML_SUCCESS)
         return wp;
@@ -166,7 +169,7 @@ wayPoint GPXParser::getWaypointInfo(const char* name)
     for (wpt = root->FirstChildElement(gpxWaypointTag); wpt != nullptr; wpt = wpt->NextSiblingElement(gpxWaypointTag))
     {
         tinyxml2::XMLElement* nameElement = wpt->FirstChildElement(gpxNameElem);
-        if (nameElement && strcmp(nameElement->GetText(), name) == 0)
+        if (nameElement && nameElement->GetText() && strcmp(nameElement->GetText(), name) == 0)
         {
             wp.name = strdup(nameElement->GetText());
             break;
@@ -181,19 +184,19 @@ wayPoint GPXParser::getWaypointInfo(const char* name)
         if (element) 
             wp.ele = static_cast<float>(element->DoubleText());
         element = wpt->FirstChildElement(gpxTimeElem);
-        if (element)
+        if (element && element->GetText())
             wp.time = strdup(element->GetText());
         element = wpt->FirstChildElement(gpxDescElem);
-        if (element) 
+        if (element && element->GetText())
             wp.desc = strdup(element->GetText());
         element = wpt->FirstChildElement(gpxSrcElem);
-        if (element) 
+        if (element && element->GetText())
             wp.src = strdup(element->GetText());
         element = wpt->FirstChildElement(gpxSymElem);
-        if (element) 
+        if (element && element->GetText())
             wp.sym = strdup(element->GetText());
         element = wpt->FirstChildElement(gpxTypeElem);
-        if (element) 
+        if (element && element->GetText())
             wp.type = strdup(element->GetText());
         element = wpt->FirstChildElement(gpxSatElem);
         if (element) 

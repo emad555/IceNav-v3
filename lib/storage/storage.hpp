@@ -50,6 +50,9 @@ struct SDCardInfo
     std::string used_space;   /**< Used space as a string */
 };
 
+// Serializes whole map tile reads with display transfers on ICENAV's shared SPI bus.
+SemaphoreHandle_t sharedSpiDisplayMutex();
+
 /**
  * @class Storage
  * @brief Storage class for SD and LittleFS operations

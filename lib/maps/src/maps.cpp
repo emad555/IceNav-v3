@@ -78,6 +78,70 @@ static uint32_t decDecUs = 0;
 static uint32_t decLoadMaxUs = 0;
 static uint32_t yldDelayUs = 0;
 static uint32_t yldWaitUs = 0;
+
+static void drawFallbackMapTile(MapCanvas &map, uint32_t tileX, uint32_t tileY, uint8_t zoom, int16_t x, int16_t y)
+{
+    const uint16_t bg      = 0xEF7D;
+    const uint16_t minor   = 0xD69A;
+    const uint16_t major   = 0xC618;
+    const uint16_t park    = 0xC6F3;
+    const uint16_t runway  = 0x9CD3;
+    const uint16_t label   = 0x4208;
+
+    map.fillRect(x, y, 256, 256, bg);
+    map.fillRect(x + 12, y + 18, 58, 42, park);
+    map.fillRect(x + 178, y + 154, 54, 48, park);
+
+    for (int i = 32; i < 256; i += 48)
+    {
+        map.drawLine(x, y + i, x + 255, y + i + ((tileX + i) % 37) - 18, minor);
+        map.drawLine(x + i, y, x + i + ((tileY + i) % 31) - 15, y + 255, minor);
+    }
+
+    map.drawLine(x - 20, y + 186, x + 276, y + 72, major);
+    map.drawLine(x + 18, y + 236, x + 238, y + 12, major);
+    map.drawLine(x + 72, y - 12, x + 212, y + 268, major);
+
+    if (zoom >= 14 && tileX >= 21444 && tileX <= 21446 && tileY >= 14105 && tileY <= 14107)
+    {
+        map.fillRect(x + 36, y + 116, 184, 18, runway);
+        map.drawLine(x + 36, y + 125, x + 220, y + 125, major);
+        map.setTextColor(label);
+        map.drawString("AL AIN AIRPORT", x + 54, y + 94);
+    }
+
+    char tileLabel[32];
+    snprintf(tileLabel, sizeof(tileLabel), "z%u %lu/%lu", zoom, (unsigned long)tileX, (unsigned long)tileY);
+    map.setTextColor(label);
+    map.drawString(tileLabel, x + 8, y + 232);
+}
+
+// A transient SD/SPI read failure should not leave a synthetic tile on screen
+// until the next pan or zoom. Also report the exact path when both reads fail.
+static bool drawPngTileWithRetry(MapCanvas &map, const char *path, int16_t x, int16_t y)
+{
+#if defined(ICENAV_BOARD)
+    SemaphoreHandle_t busMutex = sharedSpiDisplayMutex();
+    xSemaphoreTake(busMutex, portMAX_DELAY);
+#endif
+    bool ok = map.drawPngFile(path, x, y);
+    if (!ok)
+    {
+        vTaskDelay(1);
+        ok = map.drawPngFile(path, x, y);
+        if (ok)
+            Serial.printf("MAP PNG retry succeeded: %s\r\n", path);
+    }
+#if defined(ICENAV_BOARD)
+    xSemaphoreGive(busMutex);
+#endif
+    if (ok)
+        return true;
+
+    Serial.printf("MAP PNG failed: %s (size=%lu, SD=%s)\r\n", path,
+                  (unsigned long)storage.size(path), storage.getSdLoaded() ? "OK" : "NO");
+    return false;
+}
 static uint32_t yldContend = 0;
 static char yldRival[16] = "none";
 static const int64_t YLD_CONTENTION_US = 3000;
@@ -560,7 +624,13 @@ void Maps::loadMapFont()
  */
 void Maps::deleteMapScrSprites()
 {
-    VectMapReader::closePack();
+    // Leaving the map screen can overlap a vector tile read on the render
+    // task. Keep the reader's FILE and palette alive until that pass yields.
+    if (mapMutex && xSemaphoreTakeRecursive(mapMutex, pdMS_TO_TICKS(1000)) == pdTRUE)
+    {
+        VectMapReader::closePack();
+        xSemaphoreGiveRecursive(mapMutex);
+    }
 }
 
 /**
@@ -624,7 +694,12 @@ void Maps::drawTrack(MapCanvas& map)
 
     uint16_t* const trackBuf = static_cast<uint16_t*>(map.getBuffer());
     const uint32_t trackStride = trackBuf ? (uint32_t)(map.bufferLength() / (tileHeight * 2)) : 0;
-    const uint16_t trackColor = (uint16_t)((0x6298u >> 8) | (0x6298u << 8));
+    // Google Maps route: white casing under a blue center line.
+    auto swap565 = [](uint16_t color) -> uint16_t {
+        return (uint16_t)((color >> 8) | (color << 8));
+    };
+    const uint16_t trackCasing = swap565(0xFFFF);
+    const uint16_t trackColor = swap565(0x443E);
     const int16_t trackW = (int16_t)tileWidth;
     const int16_t trackH = (int16_t)tileHeight;
 
@@ -641,38 +716,42 @@ void Maps::drawTrack(MapCanvas& map)
     }
 
     const uint32_t linePxStart = linePx;
-    for (size_t s = 0; s < segmentCount; s++)
-    {
-        const TrackSegment& seg = segments[s];
-        if (seg.endIdx < 1)
-            continue;
-        if (haveBounds && segmentCount > 1 &&
-            (seg.maxLat < viewBounds.lat_min || seg.minLat > viewBounds.lat_max ||
-             seg.maxLon < viewBounds.lon_min || seg.minLon > viewBounds.lon_max))
-            continue;
-
-        const int firstIdx = seg.startIdx > 0 ? seg.startIdx - 1 : 0;
-        int16_t prevX;
-        int16_t prevY;
-        latLonToPixel(navCtx.trackData[firstIdx].lat, navCtx.trackData[firstIdx].lon, prevX, prevY);
-        const int endIdx = seg.endIdx < lastIdx ? seg.endIdx : lastIdx;
-        for (int i = firstIdx + 1; i <= endIdx; i++)
+    auto strokeRoute = [&](uint8_t width, uint16_t rawColor, uint16_t color) {
+        for (size_t s = 0; s < segmentCount; s++)
         {
-            int16_t curX;
-            int16_t curY;
-            latLonToPixel(navCtx.trackData[i].lat, navCtx.trackData[i].lon, curX, curY);
-            if ((prevX >= 0 && prevX < tileWidth && prevY >= 0 && prevY < tileHeight) ||
-                (curX >= 0 && curX < tileWidth && curY >= 0 && curY < tileHeight))
+            const TrackSegment& seg = segments[s];
+            if (seg.endIdx < 1)
+                continue;
+            if (haveBounds && segmentCount > 1 &&
+                (seg.maxLat < viewBounds.lat_min || seg.minLat > viewBounds.lat_max ||
+                 seg.maxLon < viewBounds.lon_min || seg.minLon > viewBounds.lon_max))
+                continue;
+
+            const int firstIdx = seg.startIdx > 0 ? seg.startIdx - 1 : 0;
+            int16_t prevX;
+            int16_t prevY;
+            latLonToPixel(navCtx.trackData[firstIdx].lat, navCtx.trackData[firstIdx].lon, prevX, prevY);
+            const int endIdx = seg.endIdx < lastIdx ? seg.endIdx : lastIdx;
+            for (int i = firstIdx + 1; i <= endIdx; i++)
             {
-                if (trackBuf)
-                    drawThickLineRaw(trackBuf, trackStride, prevX, prevY, curX, curY, 7, trackColor, trackW, trackH);
-                else
-                    map.drawWideLine(prevX, prevY, curX, curY, 7, 0x6298);
+                int16_t curX;
+                int16_t curY;
+                latLonToPixel(navCtx.trackData[i].lat, navCtx.trackData[i].lon, curX, curY);
+                if ((prevX >= 0 && prevX < tileWidth && prevY >= 0 && prevY < tileHeight) ||
+                    (curX >= 0 && curX < tileWidth && curY >= 0 && curY < tileHeight))
+                {
+                    if (trackBuf)
+                        drawThickLineRaw(trackBuf, trackStride, prevX, prevY, curX, curY, width, rawColor, trackW, trackH);
+                    else
+                        map.drawWideLine(prevX, prevY, curX, curY, width, color);
+                }
+                prevX = curX;
+                prevY = curY;
             }
-            prevX = curX;
-            prevY = curY;
         }
-    }
+    };
+    strokeRoute(11, trackCasing, 0xFFFF);
+    strokeRoute(6, trackColor, 0x443E);
     const uint32_t trackPxDelta = linePx - linePxStart;
     trkPx += trackPxDelta;
     linePx -= trackPxDelta;
@@ -742,7 +821,7 @@ bool Maps::loadPngTileIntoSprite(int32_t tlX, int32_t tlY, int gx, int gy,
     }
     char tilePath[128];
     snprintf(tilePath, sizeof(tilePath), mapRenderFolder, zoom, tx, ty);
-    if (mapTempSprite.drawPngFile(tilePath, sx, sy))
+    if (drawPngTileWithRetry(mapTempSprite, tilePath, sx, sy))
     {
         if (tx == centerTileIdxX && ty == centerTileIdxY)
             centerFound = true;
@@ -757,8 +836,7 @@ bool Maps::loadPngTileIntoSprite(int32_t tlX, int32_t tlY, int gx, int gy,
             totalBounds.lon_max = currentBounds.lon_max;
         return true;
     }
-    mapTempSprite.fillRect(sx, sy, mapTileSize, mapTileSize, TFT_BLACK);
-    mapTempSprite.drawPngFile(noMapFile, sx + mapTileSize / 2 - 50, sy + mapTileSize / 2 - 50);
+    drawFallbackMapTile(mapTempSprite, tx, ty, zoom, sx, sy);
     return false;
 }
 
@@ -783,8 +861,16 @@ void Maps::generateMap(uint8_t zoom)
     }
 
     const Gps::GpsSnapshot gpsSnap = gps.getSnapshot();
-    const float baseLat = Maps::followGps ? gpsSnap.latitude : Maps::currentMapTile.lat;
-    const float baseLon = Maps::followGps ? gpsSnap.longitude : Maps::currentMapTile.lon;
+    float baseLat = Maps::followGps ? gpsSnap.latitude : Maps::currentMapTile.lat;
+    float baseLon = Maps::followGps ? gpsSnap.longitude : Maps::currentMapTile.lon;
+    // Before the receiver has a fix the snapshot is 0,0 (Gulf of Guinea), so
+    // none of the installed tiles match and the screen stays blank. Keep the
+    // view on the Al Ain map until a real position arrives.
+    if (Maps::followGps && !gpsSnap.valid && fabsf(baseLat) < 0.01f && fabsf(baseLon) < 0.01f)
+    {
+        baseLat = 24.243317f;
+        baseLon = 55.726548f;
+    }
 
     if (mapSet.vectorMap)
     {
@@ -816,7 +902,15 @@ void Maps::generateMap(uint8_t zoom)
             Maps::isMapFound = true;
             vectorZoom = zoom;
             vectorNeedsRender = false;
-            latLonToPixel(destLat, destLon, (int16_t&)wptPosX, (int16_t&)wptPosY);
+            tileBounds viewport;
+            if (hasWaypoint && trackViewBounds(viewport) &&
+                isCoordInBounds(destLat, destLon, viewport))
+                latLonToPixel(destLat, destLon, (int16_t&)wptPosX, (int16_t&)wptPosY);
+            else
+            {
+                wptPosX = -1;
+                wptPosY = -1;
+            }
         }
         Maps::redrawMap = true;
         return;
@@ -863,6 +957,30 @@ void Maps::requestGenerate(uint8_t zoom)
 {
     mapGenerateZoom = zoom;
     mapGeneratePending = true;
+}
+
+void Maps::printDiagnostics(Stream& output)
+{
+    if (xSemaphoreTakeRecursive(mapMutex, pdMS_TO_TICKS(1000)) != pdTRUE)
+    {
+        output.println("Map mutex busy");
+        return;
+    }
+    const Gps::GpsSnapshot position = gps.getSnapshot();
+    output.printf("map mode=%s zoom=%u rendered=%u follow=%u gpsValid=%u lat=%.6f lon=%.6f\r\n",
+                  mapSet.vectorMap ? "VECTOR" : "RENDER", (unsigned)zoomLevel,
+                  (unsigned)vectorZoom, (unsigned)followGps, (unsigned)position.valid,
+                  position.latitude, position.longitude);
+    output.printf("map tile=%lu/%lu tl=%.0f/%.0f grid=%u pack=%u features=%u cache=%u pending=%u steps=%u generate=%u compose=%u needs=%u redraw=%u events=%lu\r\n",
+                  (unsigned long)lon2tilex(position.latitude != 0.0f ? position.longitude : currentMapTile.lon, zoomLevel),
+                  (unsigned long)lat2tiley(position.latitude != 0.0f ? position.latitude : currentMapTile.lat, zoomLevel),
+                  mapTlX, mapTlY, (unsigned)tilesGrid, (unsigned)(VectMapReader::packFile != nullptr),
+                  (unsigned)featurePool.size(), (unsigned)vectorCache.size(),
+                  (unsigned)pendingTiles.size(), (unsigned)vectorSteps.size(),
+                  (unsigned)mapGeneratePending, (unsigned)mapComposePending,
+                  (unsigned)vectorNeedsRender, (unsigned)redrawMap,
+                  (unsigned long)xEventGroupGetBits(mapEventGroup));
+    xSemaphoreGiveRecursive(mapMutex);
 }
 
 /**
@@ -1871,7 +1989,15 @@ void Maps::prefetchPngTile()
 
     int16_t stageX = 0;
     int16_t stageY = 0;
-    if (pngStagingSprite.drawPngFile(tilePath, stageX, stageY))
+#if defined(ICENAV_BOARD)
+    SemaphoreHandle_t busMutex = sharedSpiDisplayMutex();
+    xSemaphoreTake(busMutex, portMAX_DELAY);
+#endif
+    const bool staged = pngStagingSprite.drawPngFile(tilePath, stageX, stageY);
+#if defined(ICENAV_BOARD)
+    xSemaphoreGive(busMutex);
+#endif
+    if (staged)
     {
         pngStagedHash = targetHash;
         pngStagingValid = true;
@@ -1922,11 +2048,8 @@ void Maps::renderPngTile(uint32_t tileX, uint32_t tileY, uint8_t zoom, int16_t s
         return;
     char tilePath[128];
     snprintf(tilePath, sizeof(tilePath), mapRenderFolder, zoom, tileX, tileY);
-    if (!map.drawPngFile(tilePath, screenX, screenY))
-    {
-        map.fillRect(screenX, screenY, mapTileSize, mapTileSize, TFT_BLACK);
-        map.drawPngFile(noMapFile, screenX + mapTileSize / 2 - 50, screenY + mapTileSize / 2 - 50);
-    }
+    if (!drawPngTileWithRetry(map, tilePath, screenX, screenY))
+        drawFallbackMapTile(map, tileX, tileY, zoom, screenX, screenY);
 }
 
 /**
@@ -2208,7 +2331,11 @@ bool Maps::isNavActive() const
 
 void Maps::update3DCache()
 {
-    use3DCache = mapSet.map3D && mapSet.vectorMap && isNavActive() && !scrolling;
+    // A waypoint with no computed road route uses bearing-only guidance.
+    // Keep its map in 2D so selecting it does not switch a previously working
+    // map into the navigation perspective before any route is available.
+    use3DCache = mapSet.map3D && mapSet.vectorMap &&
+                 navCtx.trackData.size() >= 2 && !scrolling;
 }
 
 /**

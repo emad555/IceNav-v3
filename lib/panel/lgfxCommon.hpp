@@ -138,6 +138,11 @@ class LGFX : public lgfx::LGFX_Device
                 cfg.freq_write = PANEL_FREQ_WRITE;
                 cfg.freq_read = PANEL_FREQ_READ;
                 cfg.spi_3wire = false;
+                // Do not use LovyanGFX's bus lock on a shared SPI bus. It is tied
+                // to the panel start-count, so one task can take the Arduino SPI
+                // mutex and another task releases it, which trips
+                // xTaskPriorityDisinherit and reboots. Display flush holds that
+                // mutex itself instead.
                 cfg.use_lock = false;
                 cfg.dma_channel = SPI_DMA_CH_AUTO;
                 cfg.pin_sclk = PANEL_PIN_SCLK;
@@ -206,7 +211,13 @@ class LGFX : public lgfx::LGFX_Device
                 cfg.offset_rotation = PANEL_OFFSET_ROTATION;
                 cfg.dummy_read_pixel = PANEL_DUMMY_READ_PIXEL;
                 cfg.dummy_read_bits = PANEL_DUMMY_READ_BITS;
+                // The SD card owns MISO on the shared bus. Reading the panel
+                // switches the bus to half-duplex and the card never leaves idle.
+#if defined(SPI_SHARED)
+                cfg.readable = false;
+#else
                 cfg.readable = true;
+#endif
                 cfg.invert = PANEL_INVERT;
                 cfg.rgb_order = PANEL_RGB_ORDER;
                 #if defined(PANEL_BUS_PARALLEL16)
@@ -250,7 +261,11 @@ class LGFX : public lgfx::LGFX_Device
                 cfg.y_min = 0;
                 cfg.y_max = TOUCH_Y_MAX;
                 cfg.pin_int = TCH_SPI_INT;
-                cfg.bus_shared = true;
+                #ifdef TOUCH_BUS_SHARED
+                    cfg.bus_shared = TOUCH_BUS_SHARED;
+                #else
+                    cfg.bus_shared = true;
+                #endif
                 cfg.offset_rotation = TOUCH_OFFSET_ROTATION;
                 cfg.spi_host = TOUCH_SPI_HOST;
                 cfg.freq = TOUCH_FREQ;

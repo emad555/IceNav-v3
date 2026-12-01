@@ -67,6 +67,7 @@ static lv_obj_t  *recHud         = nullptr;
 static lv_timer_t *recTimer      = nullptr;
 static lv_obj_t  *summaryOverlay = nullptr;
 static bool       recBlinkOn     = false;
+static lv_obj_t *gpsStatusLabel = nullptr;
 lv_obj_t *mapImage;
 static lv_image_dsc_t map_img_dsc;
 extern Maps mapView;
@@ -165,8 +166,10 @@ static void asyncMapUpdateCb(void * user_data)
         return;
 
     mapView.requestGenerate(zoom);
+#if defined(CONFIG_IDF_TARGET_ESP32P4)
     if (mapView.redrawMap && !mapSet.vectorMap)
         xEventGroupSetBits(mapView.mapEventGroup, Maps::MAP_EVENT_DONE);
+#endif
 
     const Gps::GpsSnapshot gpsSnap = gps.getSnapshot();
     int32_t currentHeading = lv_subject_get_int(&subject_heading);
@@ -388,6 +391,8 @@ static void mapHeadingObserverCb(lv_observer_t *observer, lv_subject_t *subject)
     if (abs(newHeading - global_last_heading) > MAP_HEADING_THRESHOLD)
     {
         global_last_heading = newHeading;
+        if (navArrow != nullptr)
+            lv_image_set_rotation(navArrow, newHeading * 10);
         triggerMapRedraw();
     }
 }
@@ -1104,6 +1109,13 @@ static void zoomEvent(lv_event_t *event)
 static void updateNavEvent(lv_event_t *event)
 {
     const Gps::GpsSnapshot gpsSnap = gps.getSnapshot();
+    if (!gpsSnap.valid && !gpsSnap.simulated)
+    {
+        lv_label_set_text(distNav, "Waiting for GPS");
+        lv_obj_add_flag(arrowNav, LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
+    lv_obj_remove_flag(arrowNav, LV_OBJ_FLAG_HIDDEN);
     int wptDistance = (int)calcDist(gpsSnap.latitude, gpsSnap.longitude, loadWpt.lat, loadWpt.lon);
     lv_label_set_text_fmt(distNav, "%d m.", wptDistance);
     if (wptDistance <= 30)
@@ -1418,6 +1430,35 @@ static void recTimerCb(lv_timer_t *t)
  *
  * @details Initializes and configures the main screen and its tiles, widgets, and event callbacks 
  */
+static void gpsStatusTimerCb(lv_timer_t *)
+{
+    if (!isMainScreen || !gpsStatusLabel)
+        return;
+    const auto snap = gps.getSnapshot();
+    const uint32_t now = millisIDF();
+    const int climbHeight = climbOverlay && !lv_obj_has_flag(climbOverlay, LV_OBJ_FLAG_HIDDEN)
+        ? lv_obj_get_height(climbOverlay) + 2 : 0;
+    lv_obj_align(gpsStatusLabel, LV_ALIGN_BOTTOM_MID, 0, -35 - climbHeight);
+    if (recHud)
+        lv_obj_align_to(recHud, gpsStatusLabel, LV_ALIGN_OUT_TOP_LEFT, 0, -2);
+    const bool receiving = snap.lastRxMs && now - snap.lastRxMs <= 3000u;
+    const char *state = snap.simulated ? "FAKE" :
+        snap.valid ? "REAL FIX" :
+        snap.lastFixMs ? "STALE" : receiving ? "SEARCHING" : "NO GPS DATA";
+    char position[48];
+    if (snap.valid)
+        snprintf(position, sizeof(position), "%.6f, %.6f | %u km/h", snap.latitude, snap.longitude, snap.speed);
+    else
+        snprintf(position, sizeof(position), "Position: --  Speed: --");
+    char age[16] = "";
+    if (snap.lastFixMs && !snap.simulated)
+        snprintf(age, sizeof(age), " %lus", (unsigned long)((now - snap.lastFixMs) / 1000u));
+    lv_label_set_text_fmt(gpsStatusLabel, "%s%s | SAT %u | SD %s\n%s", state, age,
+        snap.satellites, storage.getSdLoaded() ? "OK" : "NO", position);
+    lv_obj_set_style_text_color(gpsStatusLabel,
+        snap.valid ? lv_color_white() : lv_palette_main(LV_PALETTE_AMBER), 0);
+}
+
 void createMainScr()
 {
     mainScreen = lv_obj_create(NULL);
@@ -1578,6 +1619,22 @@ void createMainScr()
 
         gpxLogger.init();
     }
+
+    #if defined(ICENAV_BOARD) && (defined(ILI9341_NOTOUCH_SPI) || defined(ILI9341_XPT2046_SPI))
+        gpsStatusLabel = lv_label_create(mapTile);
+        lv_obj_set_size(gpsStatusLabel, TFT_WIDTH - 4, 36);
+        lv_obj_align(gpsStatusLabel, LV_ALIGN_BOTTOM_MID, 0, -35);
+        lv_obj_set_style_text_font(gpsStatusLabel, &lv_font_montserrat_12, 0);
+        lv_obj_set_style_text_align(gpsStatusLabel, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_style_bg_color(gpsStatusLabel, lv_color_black(), 0);
+        lv_obj_set_style_bg_opa(gpsStatusLabel, LV_OPA_80, 0);
+        lv_obj_set_style_pad_all(gpsStatusLabel, 2, 0);
+        lv_obj_remove_flag(gpsStatusLabel, LV_OBJ_FLAG_CLICKABLE);
+        lv_label_set_text(gpsStatusLabel, "NO GPS DATA\nPosition: --  Speed: --");
+        if (recHud)
+            lv_obj_align_to(recHud, gpsStatusLabel, LV_ALIGN_OUT_TOP_LEFT, 0, -2);
+        lv_timer_create(gpsStatusTimerCb, 500, nullptr);
+    #endif
 
     #ifdef BOARD_HAS_PSRAM
         #ifdef TDECK_ESP32S3

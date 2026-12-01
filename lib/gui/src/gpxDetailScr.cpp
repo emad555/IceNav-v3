@@ -156,6 +156,9 @@ static void gpxDetailScreenEvent(lv_event_t *event)
  */
 static void rotateScreen(lv_event_t *event)
 {
+#ifdef ST7735S_BUTTONS_SPI
+    return; // Keep detail pages within the fixed portrait framebuffer.
+#endif
 #ifdef PANEL_BUS_DSI
     bool isRotated = (lv_display_get_rotation(display_drv) == LV_DISPLAY_ROTATION_90);
     ESP_LOGV(TAG, "%d", !isRotated);
